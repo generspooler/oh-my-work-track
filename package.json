@@ -1,0 +1,34 @@
+{
+  "name": "personal-track",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "个人工作跟踪工具（本地网页）",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c blue,magenta \"node --disable-warning=ExperimentalWarning --watch server/index.ts\" \"vite\"",
+    "build": "vite build",
+    "start": "vite build && node --disable-warning=ExperimentalWarning server/index.ts",
+    "serve": "node --disable-warning=ExperimentalWarning server/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fastify/static": "^10.1.6",
+    "dompurify": "^3.4.16",
+    "fastify": "^5.12.5",
+    "marked": "^18.1.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "concurrently": "^10.0.6",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.4"
+  }
+}

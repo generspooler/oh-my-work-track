@@ -1,0 +1,68 @@
+{
+  "sections": [
+    {
+      "name": "方向",
+      "description": "在这里写团队方向或本季度重点，例如：围绕核心产品做行业落地，本季度完成 3 个标杆客户。"
+    },
+    {
+      "name": "平台 & 基础设施",
+      "tracks": [
+        {
+          "title": "测试平台搭建",
+          "next_step": "补齐真实业务场景测试集",
+          "links": [
+            { "name": "环境说明", "url": "https://example.com/env" },
+            { "name": "设计文档", "url": "https://example.com/design" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "解决方案",
+      "tracks": [
+        {
+          "title": "方案 A",
+          "links": [{ "name": "商业化跟踪", "url": "https://example.com/solution-a" }],
+          "children": [{ "title": "生态合作", "next_step": "对接合作方", "people": ["同事甲", "同事乙"] }]
+        },
+        {
+          "title": "方案 B",
+          "children": [
+            { "title": "架构设计 1.0", "next_step": "产品化表达更新" },
+            {
+              "title": "代码仓",
+              "links": [{ "name": "oh-my-work-track", "url": "https://github.com/generspooler/oh-my-work-track" }]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "伙伴",
+      "tracks": [
+        { "title": "伙伴甲方案跟踪", "next_step": "产品设计" },
+        { "title": "伙伴乙方案跟踪", "next_step": "技术路线设计" },
+        { "title": "伙伴丙方案跟踪", "status": "paused" }
+      ]
+    },
+    { "name": "项目" },
+    {
+      "name": "洞察",
+      "tracks": [
+        { "title": "行业洞察文章", "status": "todo" },
+        { "title": "技术方向调研", "status": "done" }
+      ]
+    }
+  ],
+  "todos": [
+    { "content": "月报" },
+    { "content": "调研：多 agent 协同" },
+    { "content": "领取开发板", "done": true }
+  ],
+  "logs": [
+    { "date": "2026-09-02", "type": "visit", "content": "客户甲专项交流" },
+    { "date": "2026-09-04", "type": "visit", "content": "伙伴甲 & 伙伴乙", "tracks": ["伙伴甲方案跟踪", "伙伴乙方案跟踪"] },
+    { "date": "2026-09-10", "type": "meeting", "content": "行业大会，收集 3 个潜在需求" },
+    { "date": "2026-09-15", "type": "output", "content": "完成方案 A 架构评审", "tracks": ["方案 A"] }
+  ]
+}
