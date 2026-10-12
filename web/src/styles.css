@@ -714,6 +714,19 @@ kbd {
   align-self: center;
 }
 
+.card__done {
+  margin: 2px 0 0 14px;
+}
+
+.card__done .fold-toggle {
+  font-size: 12px;
+  padding: 2px;
+}
+
+.card__done .card__children {
+  margin-top: 2px;
+}
+
 .card__foot {
   display: flex;
   flex-wrap: wrap;
@@ -1464,8 +1477,35 @@ button.crumb:hover {
   font-weight: 650;
 }
 
+.drawer__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+}
+
+.drawer__toggle:hover {
+  background: rgba(20, 28, 38, 0.045);
+}
+
 .drawer__history .composer {
   margin-bottom: 20px;
+}
+
+.drawer__done {
+  margin-top: 20px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 12px;
+}
+
+.drawer__done .drawer__children {
+  margin-top: 4px;
 }
 
 .drawer__foot {

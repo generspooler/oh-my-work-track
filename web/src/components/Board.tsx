@@ -231,6 +231,7 @@ function SectionColumn({
           <TrackCard
             key={item.track.id}
             item={item}
+            foldDone={foldDone}
             dnd={dnd}
             onOpenTrack={onOpenTrack}
             onRecord={onRecord}
@@ -256,7 +257,7 @@ function SectionColumn({
             {showDone && (
               <div className="column__cards column__cards--done">
                 {done.map((item) => (
-                  <TrackCard key={item.track.id} item={item} dnd={dnd} onOpenTrack={onOpenTrack} onRecord={onRecord} />
+                  <TrackCard key={item.track.id} item={item} foldDone={foldDone} dnd={dnd} onOpenTrack={onOpenTrack} onRecord={onRecord} />
                 ))}
               </div>
             )}
@@ -269,16 +270,21 @@ function SectionColumn({
 
 function TrackCard({
   item,
+  foldDone,
   dnd,
   onOpenTrack,
   onRecord,
 }: {
   item: Item;
+  foldDone: boolean;
   dnd: Dnd;
   onOpenTrack: (id: number) => void;
   onRecord: (id: number) => void;
 }) {
   const { track: t, children, lastActivity } = item;
+  const [showDone, setShowDone] = useState(false);
+  const openKids = foldDone ? children.filter((c) => c.status !== 'done') : children;
+  const doneKids = foldDone ? children.filter((c) => c.status === 'done') : [];
   const stale = t.status !== 'done' && daysAgo(lastActivity) > STALE_DAYS;
   const isDropBefore = dnd.drop?.beforeId === t.id;
 
@@ -314,37 +320,7 @@ function TrackCard({
       </div>
       {t.next_step && <p className="card__next">{t.next_step}</p>}
 
-      {children.length > 0 && (
-        <ul className="card__children">
-          {children.map((c) => (
-            <li
-              key={c.id}
-              className={`child status--${c.status}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenTrack(c.id);
-              }}
-            >
-              <span className={`dot dot--${c.status}`} title={STATUS_LABEL[c.status]} />
-              <span className="child__title">{c.title}</span>
-              {c.next_step && <span className="child__next">{c.next_step}</span>}
-              {c.links.map((l, i) => (
-                <a
-                  key={i}
-                  className="child__link"
-                  href={l.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={l.name}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <LinkMark url={l.url} />
-                </a>
-              ))}
-            </li>
-          ))}
-        </ul>
-      )}
+      {openKids.length > 0 && <ChildList items={openKids} onOpenTrack={onOpenTrack} />}
 
       {(t.people.length > 0 || t.links.length > 0) && (
         <div className="card__foot">
@@ -374,7 +350,57 @@ function TrackCard({
           ＋ 记录
         </button>
       </div>
+
+      {doneKids.length > 0 && (
+        <div className="card__done">
+          <button
+            type="button"
+            className="fold-toggle"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowDone(!showDone);
+            }}
+          >
+            {showDone ? '▾' : '▸'} 已完成 {doneKids.length}
+          </button>
+          {showDone && <ChildList items={doneKids} onOpenTrack={onOpenTrack} />}
+        </div>
+      )}
     </article>
+  );
+}
+
+function ChildList({ items, onOpenTrack }: { items: Track[]; onOpenTrack: (id: number) => void }) {
+  return (
+    <ul className="card__children">
+      {items.map((c) => (
+        <li
+          key={c.id}
+          className={`child status--${c.status}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenTrack(c.id);
+          }}
+        >
+          <span className={`dot dot--${c.status}`} title={STATUS_LABEL[c.status]} />
+          <span className="child__title">{c.title}</span>
+          {c.next_step && <span className="child__next">{c.next_step}</span>}
+          {c.links.map((l, i) => (
+            <a
+              key={i}
+              className="child__link"
+              href={l.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={l.name}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <LinkMark url={l.url} />
+            </a>
+          ))}
+        </li>
+      ))}
+    </ul>
   );
 }
 

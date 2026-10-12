@@ -48,6 +48,8 @@ function DrawerBody({ track, board, people, version, onClose, onOpenTrack, onCha
   const [title, setTitle] = useState(track.title);
   const [nextStep, setNextStep] = useState(track.next_step);
   const [childDraft, setChildDraft] = useState('');
+  const [showLogs, setShowLogs] = useState(false);
+  const [showDoneKids, setShowDoneKids] = useState(false);
 
   useEffect(() => setTitle(track.title), [track.title]);
   useEffect(() => setNextStep(track.next_step), [track.next_step]);
@@ -55,6 +57,17 @@ function DrawerBody({ track, board, people, version, onClose, onOpenTrack, onCha
   const children = useMemo(
     () => board.tracks.filter((t) => t.parent_id === track.id).sort((a, b) => a.sort - b.sort),
     [board.tracks, track.id],
+  );
+  const openKids = children.filter((c) => c.status !== 'done');
+  const doneKids = children.filter((c) => c.status === 'done');
+  const childRow = (c: Track) => (
+    <li key={c.id}>
+      <button type="button" className="drawer__child" onClick={() => onOpenTrack(c.id)}>
+        <span className={`dot dot--${c.status}`} />
+        <span className={c.status === 'done' ? 'is-done' : ''}>{c.title}</span>
+        {c.next_step && <span className="muted">{c.next_step}</span>}
+      </button>
+    </li>
   );
   const parent = track.parent_id ? board.tracks.find((t) => t.id === track.parent_id) : undefined;
   const parentOptions = board.tracks.filter((t) => !t.parent_id && t.id !== track.id);
@@ -196,19 +209,7 @@ function DrawerBody({ track, board, people, version, onClose, onOpenTrack, onCha
           <>
             <dt>子事项</dt>
             <dd>
-              {children.length > 0 && (
-                <ul className="drawer__children">
-                  {children.map((c) => (
-                    <li key={c.id}>
-                      <button type="button" className="drawer__child" onClick={() => onOpenTrack(c.id)}>
-                        <span className={`dot dot--${c.status}`} />
-                        <span className={c.status === 'done' ? 'is-done' : ''}>{c.title}</span>
-                        {c.next_step && <span className="muted">{c.next_step}</span>}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              {openKids.length > 0 && <ul className="drawer__children">{openKids.map(childRow)}</ul>}
               <input
                 className="input"
                 placeholder="添加子事项，回车保存"
@@ -223,8 +224,10 @@ function DrawerBody({ track, board, people, version, onClose, onOpenTrack, onCha
 
       <section className="drawer__history">
         <h3 className="drawer__subhead">
-          记录
-          <span className="column__count">{track.log_count + children.reduce((n, c) => n + c.log_count, 0)}</span>
+          <button type="button" className="drawer__toggle" aria-expanded={showLogs} onClick={() => setShowLogs(!showLogs)}>
+            {showLogs ? '▾' : '▸'} 记录
+            <span className="column__count">{track.log_count + children.reduce((n, c) => n + c.log_count, 0)}</span>
+          </button>
         </h3>
         <Composer
           tracks={board.tracks}
@@ -235,16 +238,27 @@ function DrawerBody({ track, board, people, version, onClose, onOpenTrack, onCha
             onChanged();
           }}
         />
-        <Timeline
-          compact
-          query={{ track: track.id }}
-          tracks={board.tracks}
-          version={version}
-          emptyText="这个事项还没有记录。"
-          onOpenTrack={onOpenTrack}
-          onChanged={onChanged}
-        />
+        {showLogs && (
+          <Timeline
+            compact
+            query={{ track: track.id }}
+            tracks={board.tracks}
+            version={version}
+            emptyText="这个事项还没有记录。"
+            onOpenTrack={onOpenTrack}
+            onChanged={onChanged}
+          />
+        )}
       </section>
+
+      {doneKids.length > 0 && (
+        <section className="drawer__done">
+          <button type="button" className="fold-toggle" aria-expanded={showDoneKids} onClick={() => setShowDoneKids(!showDoneKids)}>
+            {showDoneKids ? '▾' : '▸'} 已完成 {doneKids.length}
+          </button>
+          {showDoneKids && <ul className="drawer__children">{doneKids.map(childRow)}</ul>}
+        </section>
+      )}
 
       <footer className="drawer__foot">
         <span className="muted">
