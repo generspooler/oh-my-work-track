@@ -128,6 +128,75 @@ export function renderMarkdown(text: string): string {
   return DOMPurify.sanitize(marked.parse(text, { breaks: true, gfm: true, async: false }));
 }
 
+// ---------- 常用链接 ----------
+
+const LINE_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?(.*)$/;
+const URL_RE = /https?:\/\/[^\s<>()（）]+/g;
+const KIND_MARK: Record<LinkKind, string> = { feishu: '飞', github: 'GH', web: '↗' };
+
+const escapeHtml = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+function linkHtml(url: string, label: string): string {
+  const kind = linkKind(url);
+  return `<a class="qlink" href="${escapeHtml(url)}" title="${escapeHtml(url)}"><span class="link-mark link-mark--${kind}">${KIND_MARK[kind]}</span>${escapeHtml(label)}</a>`;
+}
+
+/** 「说明：URL」→ 以说明为文字的链接；去掉误粘的 [ ] 复选框 */
+function linkifyLine(line: string): string {
+  const [, bullet = '', body] = line.match(LINE_RE)!;
+  if (body.includes('](')) return bullet + body;
+  let out = '';
+  let last = 0;
+  for (const m of body.matchAll(URL_RE)) {
+    const url = m[0].replace(/[。，,.;；、！!？?]+$/, '');
+    const before = body.slice(last, m.index);
+    const label = before.replace(/[\s:：]+$/, '').trim();
+    out += label ? linkHtml(url, label) : `${escapeHtml(before)}${linkHtml(url, guessLinkName(url))}`;
+    last = m.index + url.length;
+  }
+  return bullet + (last ? out + escapeHtml(body.slice(last)) : body);
+}
+
+/** 搜索时只保留匹配的行及其上级行 */
+function filterLines(lines: string[], q: string): string[] {
+  const indent = (s: string) => s.match(/^\s*/)![0].replace(/\t/g, '    ').length;
+  const isHeading = (s: string) => indent(s) === 0 && !LINE_RE.exec(s)![1];
+  const keep = new Set<number>();
+  lines.forEach((line, i) => {
+    if (!line.trim() || !matchesText([line], q)) return;
+    keep.add(i);
+    // 匹配到分组时，组内的内容一并显示
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!lines[j].trim()) continue;
+      if (isHeading(line) ? isHeading(lines[j]) : indent(lines[j]) <= indent(line)) break;
+      keep.add(j);
+    }
+    if (isHeading(line)) return;
+    let level = indent(line);
+    for (let j = i - 1; j >= 0 && level > 0; j--) {
+      if (lines[j].trim() && indent(lines[j]) < level) {
+        keep.add(j);
+        level = indent(lines[j]);
+      }
+    }
+    // 顶层的标题行（非列表项）也一并保留
+    for (let j = i - 1; j >= 0; j--) {
+      if (lines[j].trim() && isHeading(lines[j])) {
+        keep.add(j);
+        break;
+      }
+    }
+  });
+  return lines.filter((_, i) => keep.has(i));
+}
+
+export function renderLinksNote(text: string, q = ''): string {
+  let lines = text.split('\n');
+  if (q) lines = filterLines(lines, q);
+  return lines.length ? renderMarkdown(lines.map(linkifyLine).join('\n')) : '';
+}
+
 // ---------- 事项 ----------
 
 export function trackLabel(track: Track, byId: Map<number, Track>): string {

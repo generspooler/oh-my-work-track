@@ -152,7 +152,29 @@ export function getBoard(): Board {
     .prepare('SELECT * FROM todos WHERE archived = 0 ORDER BY done, sort, id')
     .all()
     .map(toTodo);
-  return { sections, tracks, todos };
+  return { sections, tracks, todos, links_note: getSetting(LINKS_NOTE_KEY) };
+}
+
+// ---------- 常用链接 ----------
+
+const LINKS_NOTE_KEY = 'links_note';
+
+function getSetting(key: string): string {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  return row ? String(row.value) : '';
+}
+
+export function setSetting(key: string, value: string): void {
+  db.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(key, value, now());
+}
+
+export function saveLinksNote(body: any): { links_note: string } {
+  const content = str(body.content, '链接内容') ?? '';
+  setSetting(LINKS_NOTE_KEY, content);
+  return { links_note: content };
 }
 
 // ---------- 板块 ----------

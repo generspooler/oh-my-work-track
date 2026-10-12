@@ -68,6 +68,8 @@ export const api = {
   reorderTodos: (ids: number[]) => request('POST', '/api/todos/reorder', { ids }),
   archiveDoneTodos: () => request('POST', '/api/todos/archive-done', {}),
 
+  saveLinksNote: (content: string) => request<{ links_note: string }>('PUT', '/api/links-note', { content }),
+
   logs: (query: LogQuery) => request<LogPage>('GET', `/api/logs${qs(query)}`),
   createLog: (data: LogInput) => request<Log>('POST', '/api/logs', data),
   updateLog: (id: number, data: Partial<LogInput>) => request<Log>('PATCH', `/api/logs/${id}`, data),

@@ -76,6 +76,8 @@ export interface Board {
   sections: Section[];
   tracks: Track[];
   todos: Todo[];
+  /** 常用链接卡片的原文（Markdown） */
+  links_note: string;
 }
 
 export interface LogPage {

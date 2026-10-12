@@ -4,6 +4,7 @@ import { STATUS_LABEL, TRACK_STATUSES } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { Board, hasBoardFilter, type BoardFilters } from './components/Board.tsx';
 import { Composer, type ComposerHandle } from './components/Composer.tsx';
+import { LinksPanel } from './components/LinksPanel.tsx';
 import { ReportDialog } from './components/ReportDialog.tsx';
 import { Timeline } from './components/Timeline.tsx';
 import { TodoPanel } from './components/TodoPanel.tsx';
@@ -230,7 +231,10 @@ export function App() {
           </section>
         </main>
 
-        <TodoPanel todos={board.todos} q={filters.q} onChanged={reload} />
+        <aside className="side">
+          <TodoPanel todos={board.todos} q={filters.q} onChanged={reload} />
+          <LinksPanel note={board.links_note} q={filters.q} onChanged={reload} />
+        </aside>
       </div>
 
       {openTrackId !== null && (

@@ -775,11 +775,17 @@ kbd {
 
 /* ---------- 待办 ---------- */
 
-.todos {
+.side {
   position: sticky;
   top: 86px;
   max-height: calc(100vh - 110px);
   overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.side-card {
   background: var(--column);
   border: 1px solid var(--line-soft);
   border-radius: 14px;
@@ -876,6 +882,65 @@ kbd {
 
 .todo__tools .icon-btn {
   padding: 0 5px;
+}
+
+/* ---------- 常用链接 ---------- */
+
+.quick-links__tools {
+  margin-left: auto;
+  display: flex;
+  gap: 2px;
+}
+
+.quick-links__body {
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 0 2px 4px;
+  color: var(--ink-2);
+}
+
+.quick-links__body ul,
+.quick-links__body ol {
+  margin: 0 0 2px;
+  padding-left: 1.1em;
+}
+
+.quick-links__body p {
+  margin: 6px 0 2px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.quick-links__body > p:first-child {
+  margin-top: 0;
+}
+
+.quick-links .qlink {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 5px;
+  max-width: 100%;
+  padding: 0 4px 0 2px;
+  border-radius: 5px;
+  color: var(--ink);
+  text-decoration: none;
+  word-break: break-word;
+  vertical-align: top;
+}
+
+.quick-links .qlink .link-mark {
+  margin-top: 2px;
+}
+
+.quick-links .qlink:hover {
+  background: var(--accent-soft);
+}
+
+.quick-links__edit {
+  width: 100%;
+  resize: vertical;
+  font: 12.5px/1.5 var(--mono);
+  margin-bottom: 6px;
 }
 
 /* ---------- 快速记录 ---------- */
@@ -1572,7 +1637,7 @@ button.crumb:hover {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .todos {
+  .side {
     position: static;
     max-height: none;
     order: -1;

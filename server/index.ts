@@ -49,6 +49,9 @@ app.post('/api/todos/archive-done', async () => (repo.archiveDoneTodos(), { ok: 
 app.patch<IdParams>('/api/todos/:id', async (req) => repo.updateTodo(idOf(req), req.body ?? {}));
 app.delete<IdParams>('/api/todos/:id', async (req) => (repo.deleteTodo(idOf(req)), { ok: true }));
 
+// 常用链接
+app.put('/api/links-note', async (req) => repo.saveLinksNote(req.body ?? {}));
+
 // 时间流
 app.get('/api/logs', async (req) => repo.listLogs(req.query ?? {}));
 app.post('/api/logs', async (req) => repo.createLog(req.body ?? {}));

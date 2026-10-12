@@ -114,7 +114,7 @@ export function TodoPanel({ todos, q, onChanged }: Props) {
   );
 
   return (
-    <aside className="todos" aria-label="待办">
+    <section className="side-card todos" aria-label="待办">
       <header className="todos__head">
         <h2 className="column__title">待办</h2>
         <span className="column__count">{open.length}</span>
@@ -142,6 +142,6 @@ export function TodoPanel({ todos, q, onChanged }: Props) {
           {showDone && <ul className="todos__list">{done.map(row)}</ul>}
         </div>
       )}
-    </aside>
+    </section>
   );
 }

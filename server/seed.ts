@@ -19,6 +19,8 @@ interface SeedFile {
   todos?: { content: string; done?: boolean }[];
   /** date: YYYY-MM-DD；tracks 填事项标题用于关联 */
   logs?: { date: string; type?: LogType; content: string; tracks?: string[] }[];
+  /** 常用链接卡片的原文（Markdown） */
+  links_note?: string;
 }
 
 /** 优先使用本地私有数据（不进仓库），否则用示例数据 */
@@ -40,7 +42,7 @@ export function seedIfEmpty(): string | null {
   if (Number(row?.n) > 0) return null;
   const seed = loadSeed();
   if (!seed) return null;
-  const { sections = [], todos = [], logs = [] } = seed.data;
+  const { sections = [], todos = [], logs = [], links_note } = seed.data;
 
   transaction(() => {
     const t = now();
@@ -94,6 +96,10 @@ export function seedIfEmpty(): string | null {
         const trackId = trackIdByTitle.get(title);
         if (trackId) linkLog.run(Number(res.lastInsertRowid), trackId);
       }
+    }
+
+    if (links_note) {
+      db.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run('links_note', links_note, t);
     }
   });
   return seed.file;
