@@ -260,6 +260,8 @@ kbd {
 .type--meeting { --c: #0e8291; }
 .type--output { --c: #cf5419; }
 .type--idea { --c: #a68200; }
+.type--risk { --c: #c4342b; }
+.type--support { --c: #4b5bd6; }
 
 /* 链接 */
 .link-mark {
@@ -1595,4 +1597,110 @@ button.crumb:hover {
   .fields dt {
     padding-top: 8px;
   }
+}
+
+/* ---------- 月报 ---------- */
+
+.report {
+  position: fixed;
+  z-index: 41;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  width: min(880px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  background: var(--surface);
+  border-radius: 14px;
+  box-shadow: var(--shadow-pop);
+  animation: fade-in 0.15s ease-out;
+}
+
+.report__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 24px 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.report__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.report__sub {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.report__tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.report__month {
+  width: auto;
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.report__body {
+  overflow-y: auto;
+  padding: 8px 24px 16px;
+}
+
+.report-part {
+  padding-top: 14px;
+}
+
+.report-part__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.report-part__title {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.report-part__count {
+  font: 12px var(--mono);
+  color: var(--muted);
+  margin-right: 6px;
+}
+
+.report-part__count.is-over {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.report-part__text {
+  display: block;
+  resize: vertical;
+  line-height: 1.7;
+  font-size: 13.5px;
+  padding: 10px 12px;
+}
+
+.report-part__text.is-over {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
+}
+
+.report__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 24px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 12.5px;
 }

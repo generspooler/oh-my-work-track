@@ -1,8 +1,8 @@
 export type TrackStatus = 'active' | 'todo' | 'paused' | 'done';
-export type LogType = 'progress' | 'done' | 'visit' | 'meeting' | 'output' | 'idea';
+export type LogType = 'progress' | 'done' | 'visit' | 'meeting' | 'output' | 'idea' | 'risk' | 'support';
 
 export const TRACK_STATUSES: TrackStatus[] = ['active', 'todo', 'paused', 'done'];
-export const LOG_TYPES: LogType[] = ['progress', 'done', 'visit', 'meeting', 'output', 'idea'];
+export const LOG_TYPES: LogType[] = ['progress', 'done', 'visit', 'meeting', 'output', 'idea', 'risk', 'support'];
 
 export const STATUS_LABEL: Record<TrackStatus, string> = {
   active: '进行中',
@@ -18,6 +18,8 @@ export const LOG_TYPE_LABEL: Record<LogType, string> = {
   meeting: '会议',
   output: '产出',
   idea: '想法',
+  risk: '风险',
+  support: '求助',
 };
 
 export interface Link {
@@ -79,4 +81,27 @@ export interface Board {
 export interface LogPage {
   logs: Log[];
   hasMore: boolean;
+}
+
+/** 月报三个板块 */
+export type ReportPart = 'progress' | 'plan' | 'support';
+
+export const REPORT_PARTS: ReportPart[] = ['progress', 'plan', 'support'];
+
+export const REPORT_PART_TITLE: Record<ReportPart, string> = {
+  progress: '上月重点工作进展与风险卡点',
+  plan: '本月重点工作计划',
+  support: '需要的协调与支持',
+};
+
+/** 每个板块的字数软上限 */
+export const REPORT_SOFT_LIMIT = 700;
+
+export type ReportContent = Record<ReportPart, string>;
+
+export interface ReportResponse {
+  /** YYYY-MM，月报所属月份（"本月"） */
+  month: string;
+  saved: (ReportContent & { updated_at: string }) | null;
+  draft: ReportContent;
 }

@@ -1,4 +1,15 @@
-import type { Board, Link, Log, LogPage, LogType, Section, Todo, Track } from '../../shared/types.ts';
+import type {
+  Board,
+  Link,
+  Log,
+  LogPage,
+  LogType,
+  ReportContent,
+  ReportResponse,
+  Section,
+  Todo,
+  Track,
+} from '../../shared/types.ts';
 
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -61,4 +72,7 @@ export const api = {
   createLog: (data: LogInput) => request<Log>('POST', '/api/logs', data),
   updateLog: (id: number, data: Partial<LogInput>) => request<Log>('PATCH', `/api/logs/${id}`, data),
   deleteLog: (id: number) => request('DELETE', `/api/logs/${id}`),
+
+  report: (month: string) => request<ReportResponse>('GET', `/api/reports/${month}`),
+  saveReport: (month: string, data: ReportContent) => request<ReportResponse>('PUT', `/api/reports/${month}`, data),
 };

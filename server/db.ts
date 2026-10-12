@@ -65,6 +65,14 @@ db.exec(`
     PRIMARY KEY (log_id, track_id)
   );
   CREATE INDEX IF NOT EXISTS log_tracks_track ON log_tracks(track_id);
+
+  CREATE TABLE IF NOT EXISTS reports (
+    month      TEXT PRIMARY KEY,
+    progress   TEXT NOT NULL DEFAULT '',
+    plan       TEXT NOT NULL DEFAULT '',
+    support    TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+  );
 `);
 
 export function now(): string {

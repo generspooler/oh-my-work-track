@@ -4,6 +4,7 @@ import { STATUS_LABEL, TRACK_STATUSES } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { Board, hasBoardFilter, type BoardFilters } from './components/Board.tsx';
 import { Composer, type ComposerHandle } from './components/Composer.tsx';
+import { ReportDialog } from './components/ReportDialog.tsx';
 import { Timeline } from './components/Timeline.tsx';
 import { TodoPanel } from './components/TodoPanel.tsx';
 import { TrackDrawer } from './components/TrackDrawer.tsx';
@@ -20,6 +21,7 @@ export function App() {
   const [openTrackId, setOpenTrackId] = useState<number | null>(null);
   const [boardCollapsed, setBoardCollapsed] = useState(() => localStorage.getItem('boardCollapsed') === '1');
   const [toastMsg, setToastMsg] = useState('');
+  const [reportOpen, setReportOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<ComposerHandle>(null);
 
@@ -64,7 +66,7 @@ export function App() {
         else if (document.activeElement === searchRef.current) searchRef.current?.blur();
         return;
       }
-      if (isTypingTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (reportOpen || isTypingTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === '/') {
         e.preventDefault();
         searchRef.current?.focus();
@@ -75,7 +77,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [openTrackId, closeDrawer]);
+  }, [openTrackId, closeDrawer, reportOpen]);
 
   const people = useMemo(
     () => [...new Set(board?.tracks.flatMap((t) => t.people) ?? [])].sort((a, b) => a.localeCompare(b, 'zh')),
@@ -178,6 +180,9 @@ export function App() {
               清除筛选
             </button>
           )}
+          <button type="button" className="btn" onClick={() => setReportOpen(true)}>
+            月报
+          </button>
         </div>
       </header>
 
@@ -239,6 +244,8 @@ export function App() {
           onChanged={reload}
         />
       )}
+
+      {reportOpen && <ReportDialog onClose={() => setReportOpen(false)} />}
 
       <div className={`toast${toastMsg ? ' is-on' : ''}`} role="status" aria-live="polite">
         {toastMsg}

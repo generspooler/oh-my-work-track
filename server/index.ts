@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { DIST_DIR, HOST, PORT, ROOT_DIR } from './config.ts';
 import { DB_PATH, maybeBackup } from './db.ts';
+import * as report from './report.ts';
 import * as repo from './repo.ts';
 import { seedIfEmpty } from './seed.ts';
 
@@ -53,6 +54,11 @@ app.get('/api/logs', async (req) => repo.listLogs(req.query ?? {}));
 app.post('/api/logs', async (req) => repo.createLog(req.body ?? {}));
 app.patch<IdParams>('/api/logs/:id', async (req) => repo.updateLog(idOf(req), req.body ?? {}));
 app.delete<IdParams>('/api/logs/:id', async (req) => (repo.deleteLog(idOf(req)), { ok: true }));
+
+// 月报
+type MonthParams = { Params: { month: string } };
+app.get<MonthParams>('/api/reports/:month', async (req) => report.getReport(req.params.month));
+app.put<MonthParams>('/api/reports/:month', async (req) => report.saveReport(req.params.month, req.body ?? {}));
 
 app.all('/api/*', async (_req, reply) => reply.status(404).send({ error: '接口不存在' }));
 
