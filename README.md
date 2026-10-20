@@ -4,6 +4,23 @@
 
 需求见 [docs/PRD.md](docs/PRD.md)。
 
+## 部署到 EA 平台
+
+本应用已支持部署到面壁 EA 平台。详见：
+
+- [部署指南](docs/DEPLOY.md) - 完整部署流程说明
+- [部署状态](docs/DEPLOYMENT_STATUS.md) - 当前部署进度跟踪
+
+快速部署：
+
+```bash
+# 部署到开发环境
+./scripts/deploy.sh dev deploy
+
+# 查看状态
+./scripts/deploy.sh dev status
+```
+
 ## 使用
 
 需要 Node 24 及以上（用到内置的 `node:sqlite` 和 TypeScript 直接运行）。
