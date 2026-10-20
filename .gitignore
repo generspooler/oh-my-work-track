@@ -2,6 +2,8 @@ node_modules/
 dist/
 data/
 .DS_Store
+.env
+.env.local
 
 # 个人初始数据，不进仓库
 seed/*.local.json

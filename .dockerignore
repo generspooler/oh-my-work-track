@@ -1,0 +1,10 @@
+node_modules
+.git
+.gitignore
+data
+dist
+seed/seed.local.json
+*.md
+.env
+.DS_Store
+npm-debug.log*

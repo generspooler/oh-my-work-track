@@ -1,0 +1,18 @@
+slug: personal-track
+displayName: Personal Track
+description: 个人工作跟踪工具
+cnDomain: false  # 不需要 .modelbest.cn 域名
+components:
+  - name: web
+    repositoryUrl: https://codehub.modelbest.cn/yhl/personal-track.git
+    branch: main
+    dockerfilePath: Dockerfile
+    buildContext: .
+    containerPort: 4321
+    routePaths: ["/"]
+    env:
+      - name: NODE_ENV
+        value: production
+      - name: TRACK_PORT
+        value: "4321"
+      # 数据库连接信息将在数据库申请后通过平台注入
