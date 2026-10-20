@@ -4,7 +4,7 @@ description: 个人工作跟踪工具
 cnDomain: false  # 不需要 .modelbest.cn 域名
 components:
   - name: web
-    repositoryUrl: https://codehub.modelbest.cn/yhl/personal-track.git
+    repositoryUrl: https://devcloud.cn-north-4.huaweicloud.com/codehub/project/5a5fe37f080d4dcdab39d8b3ea837bb1/codehub/3101697/repo
     branch: main
     dockerfilePath: Dockerfile
     buildContext: .
