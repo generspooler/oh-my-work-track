@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import * as client from 'openid-client';
-import { EA_AUTH_URL, EA_CLIENT_ID, EA_CLIENT_SECRET, PUBLIC_URL, SESSION_SECRET } from './config.ts';
+import { EA_AUTH_URL, EA_CLIENT_ID, EA_CLIENT_SECRET, EA_CLIENT_SLUG, PUBLIC_URL, SESSION_SECRET } from './config.ts';
 import { get, now, run } from './db.ts';
 import { HttpError } from './repo.ts';
 import { seedUser } from './seed.ts';
@@ -12,7 +12,7 @@ let configPromise: Promise<client.Configuration> | null = null;
 async function getConfig(): Promise<client.Configuration> {
   if (configPromise) return configPromise;
   const issuer = new URL(EA_AUTH_URL);
-  issuer.pathname = '/application/o/personal-track-inner/';
+  issuer.pathname = `/application/o/${EA_CLIENT_SLUG}/`;
   configPromise = client.discovery(issuer, EA_CLIENT_ID, EA_CLIENT_SECRET || undefined)
     .catch((err) => {
       configPromise = null;
