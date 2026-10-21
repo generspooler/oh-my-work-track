@@ -1,29 +1,38 @@
 {
   "name": "personal-track",
-  "version": "0.1.0",
-  "type": "module",
+  "version": "1.0.0",
   "private": true,
+  "type": "module",
+  "description": "个人工作跟踪工具",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
-    "dev": "NODE_ENV=development tsx watch --clear-screen=false server/index.ts",
-    "build": "tsc && vite build",
-    "start": "NODE_ENV=production node --disable-warning=ExperimentalWarning --experimental-strip-types server/index.ts",
+    "dev": "concurrently -k -n api,web -c blue,magenta \"tsx watch --clear-screen=false server/index.ts\" \"vite\"",
+    "build": "tsc --noEmit && vite build",
+    "start": "node --disable-warning=ExperimentalWarning --experimental-strip-types server/index.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web"
   },
   "dependencies": {
     "@fastify/cookie": "^10.0.1",
     "@fastify/static": "^8.0.2",
+    "dompurify": "^3.4.16",
     "fastify": "^5.2.0",
+    "marked": "^18.1.0",
     "mysql2": "^3.11.5",
-    "openid-client": "^6.1.6"
+    "openid-client": "^6.1.6",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@tsconfig/node22": "^22.0.0",
     "@tsconfig/strictest": "^2.0.5",
+    "@types/dompurify": "^3.2.0",
+    "@types/node": "^22.10.5",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
+    "concurrently": "^9.1.2",
     "tsx": "^4.19.2",
     "typescript": "~5.7.3",
     "vite": "^6.0.11"

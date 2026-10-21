@@ -39,7 +39,7 @@ export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
 
 async function query<T>(sql: string, params: unknown[]): Promise<T> {
   const conn = txContext.getStore() || pool;
-  const [rows] = await conn.execute(sql, params);
+  const [rows] = await conn.query(sql, params);
   return rows as T;
 }
 
@@ -54,13 +54,13 @@ export async function get<T>(sql: string, ...params: unknown[]): Promise<T | und
 
 export async function run(sql: string, ...params: unknown[]): Promise<{ insertId: number; affectedRows: number }> {
   const conn = txContext.getStore() || pool;
-  const [result] = await conn.execute(sql, params);
+  const [result] = await conn.query(sql, params);
   const res = result as mysql.ResultSetHeader;
   return { insertId: Number(res.insertId), affectedRows: res.affectedRows };
 }
 
 export async function initSchema(): Promise<void> {
-  await pool.execute(`
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
       sub         VARCHAR(255) PRIMARY KEY,
       username    VARCHAR(100) NOT NULL,
@@ -72,7 +72,7 @@ export async function initSchema(): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  await pool.execute(`
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS sections (
       id          BIGINT AUTO_INCREMENT PRIMARY KEY,
       user_id     VARCHAR(255) NOT NULL,
@@ -85,7 +85,7 @@ export async function initSchema(): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  await pool.execute(`
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS tracks (
       id         BIGINT AUTO_INCREMENT PRIMARY KEY,
       user_id    VARCHAR(255) NOT NULL,
@@ -108,7 +108,7 @@ export async function initSchema(): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  await pool.execute(`
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS todos (
       id         BIGINT AUTO_INCREMENT PRIMARY KEY,
       user_id    VARCHAR(255) NOT NULL,
@@ -123,7 +123,7 @@ export async function initSchema(): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  await pool.execute(`
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS logs (
       id         BIGINT AUTO_INCREMENT PRIMARY KEY,
       user_id    VARCHAR(255) NOT NULL,
@@ -138,7 +138,7 @@ export async function initSchema(): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  await pool.execute(`
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS log_tracks (
       log_id   BIGINT NOT NULL,
       track_id BIGINT NOT NULL,
@@ -149,7 +149,7 @@ export async function initSchema(): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  await pool.execute(`
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS reports (
       user_id    VARCHAR(255) NOT NULL,
       month      VARCHAR(7) NOT NULL,
@@ -162,7 +162,7 @@ export async function initSchema(): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  await pool.execute(`
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS settings (
       user_id    VARCHAR(255) NOT NULL,
       \`key\`     VARCHAR(100) NOT NULL,
@@ -172,4 +172,12 @@ export async function initSchema(): Promise<void> {
       FOREIGN KEY (user_id) REFERENCES users(sub) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  // 确保本地开发用户存在
+  const t = now();
+  await run(
+    `INSERT INTO users (sub, username, name, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE updated_at = updated_at`,
+    'local', 'local', '本地开发', '', t, t,
+  );
 }

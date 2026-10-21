@@ -140,13 +140,13 @@ async function draftProgress(uid: string, month: string, tracks: Map<number, Tra
 }
 
 async function draftPlan(uid: string, tracks: Map<number, TrackRow>): Promise<string> {
-  const all = [...tracks.values()];
+  const allTracks = [...tracks.values()];
   const open = (t: TrackRow) => t.status === 'active' || t.status === 'todo';
-  const lines = all
+  const lines = allTracks
     .filter((t) => !t.parent_id && open(t))
     .sort(trackOrder)
     .map((t) => {
-      const kids = all
+      const kids = allTracks
         .filter((c) => c.parent_id === t.id && open(c))
         .sort(trackOrder)
         .map((c) => (c.next_step ? `${c.title}：${c.next_step}` : c.title));
@@ -158,7 +158,7 @@ async function draftPlan(uid: string, tracks: Map<number, TrackRow>): Promise<st
     });
 
   const todos = await all<{ content: string }>('SELECT content FROM todos WHERE user_id = ? AND done = 0 AND archived = 0 ORDER BY sort, id', uid);
-  if (todos.length) lines.push(`其他：${todos.map((r) => plain(String(r.content))).join('、')}`);
+  if (todos.length) lines.push(`其他：${todos.map((r: { content: string }) => plain(String(r.content))).join('、')}`);
 
   return lines.length ? numbered(lines) : '（暂无进行中的事项）';
 }

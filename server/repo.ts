@@ -145,10 +145,10 @@ const TRACK_SELECT = `
   FROM tracks t`;
 
 export async function getBoard(uid: string): Promise<Board> {
-  const sections = await all<Section>('SELECT id, name, description, sort FROM sections WHERE user_id = ? ORDER BY sort, id', uid);
-  const tracks = await all<Track>(`${TRACK_SELECT} WHERE t.user_id = ? ORDER BY t.sort, t.id`, uid);
-  const todos = await all<Todo>('SELECT * FROM todos WHERE user_id = ? AND archived = 0 ORDER BY done, sort, id', uid);
-  return { sections: sections.map(toSection), tracks: tracks.map(toTrack), todos: todos.map(toTodo), links_note: await getSetting(uid, LINKS_NOTE_KEY) };
+  const sections = (await all<Row>('SELECT id, name, description, sort FROM sections WHERE user_id = ? ORDER BY sort, id', uid)).map(toSection);
+  const tracks = (await all<Row>(`${TRACK_SELECT} WHERE t.user_id = ? ORDER BY t.sort, t.id`, uid)).map(toTrack);
+  const todos = (await all<Row>('SELECT * FROM todos WHERE user_id = ? AND archived = 0 ORDER BY done, sort, id', uid)).map(toTodo);
+  return { sections, tracks, todos, links_note: await getSetting(uid, LINKS_NOTE_KEY) };
 }
 
 // 常用链接

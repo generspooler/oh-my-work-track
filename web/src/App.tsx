@@ -15,6 +15,7 @@ const EMPTY_FILTERS: BoardFilters = { q: '', sectionId: null, status: '', person
 
 export function App() {
   const [board, setBoard] = useState<BoardData | null>(null);
+  const [me, setMe] = useState<{ name: string; canLogout: boolean } | null>(null);
   const [loadError, setLoadError] = useState('');
   const [version, setVersion] = useState(0);
   const [filters, setFilters] = useState<BoardFilters>(EMPTY_FILTERS);
@@ -27,10 +28,10 @@ export function App() {
   const composerRef = useRef<ComposerHandle>(null);
 
   const reload = useCallback(() => {
-    api
-      .board()
-      .then((b) => {
-        setBoard(b);
+    Promise.all([api.me(), api.board()])
+      .then(([meData, boardData]) => {
+        setMe(meData);
+        setBoard(boardData);
         setLoadError('');
       })
       .catch((err) => setLoadError(err.message));

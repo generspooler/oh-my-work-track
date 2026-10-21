@@ -1,4 +1,4 @@
-import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import * as client from 'openid-client';
 import { EA_AUTH_URL, EA_CLIENT_ID, EA_CLIENT_SECRET, PUBLIC_URL, SESSION_SECRET } from './config.ts';
 import { get, now, run } from './db.ts';
@@ -11,7 +11,9 @@ let configPromise: Promise<client.Configuration> | null = null;
 
 async function getConfig(): Promise<client.Configuration> {
   if (configPromise) return configPromise;
-  configPromise = client.discovery(new URL(EA_AUTH_URL), EA_CLIENT_ID, EA_CLIENT_SECRET || undefined)
+  const issuer = new URL(EA_AUTH_URL);
+  issuer.pathname = '/application/o/personal-track-inner/';
+  configPromise = client.discovery(issuer, EA_CLIENT_ID, EA_CLIENT_SECRET || undefined)
     .catch((err) => {
       configPromise = null;
       throw err;
@@ -28,7 +30,7 @@ export interface User {
 
 const LOCAL_USER: User = { sub: 'local', username: 'local', name: '本地开发', email: '' };
 
-async function upsertUser(claims: client.TokenEndpointResponse['claims']): Promise<User> {
+async function upsertUser(claims: client.IDToken): Promise<User> {
   const sub = String(claims.sub);
   const username = String(claims.preferred_username || sub);
   const name = String(claims.name || username);
@@ -52,56 +54,25 @@ export async function loadUser(sub: string): Promise<User | null> {
   return row ? { sub: row.sub, username: row.username, name: row.name, email: row.email } : null;
 }
 
-const COOKIE_NAME = 'track_session';
-const STATE_COOKIE = 'track_state';
-
-function signCookie(val: string): string {
-  const crypto = globalThis.crypto;
-  const key = new TextEncoder().encode(SESSION_SECRET);
-  return crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-    .then((k) => crypto.subtle.sign('HMAC', k, new TextEncoder().encode(val)))
-    .then((sig) => `${val}.${Buffer.from(sig).toString('base64url')}`);
-}
-
-async function verifyCookie(signed: string): Promise<string | null> {
-  const [val, sig] = signed.split('.');
-  if (!val || !sig) return null;
-  const expected = await signCookie(val);
-  if (signed !== expected) return null;
-  return val;
-}
-
-function parseCookie(cookieHeader: string | undefined, name: string): string | null {
-  if (!cookieHeader) return null;
-  const match = cookieHeader.match(new RegExp(`(?:^|;)\\s*${name}=([^;]+)`));
-  return match ? decodeURIComponent(match[1]) : null;
-}
-
 export async function authMiddleware(req: FastifyRequest, reply: FastifyReply): Promise<void> {
   if (!AUTH_ENABLED) {
     req.user = LOCAL_USER;
     return;
   }
 
-  const signed = parseCookie(req.headers.cookie, COOKIE_NAME);
-  if (!signed) {
+  const session = req.unsignCookie(req.cookies.track_session || '');
+  if (!session.valid || !session.value) {
     reply.code(401).send({ error: 'Unauthorized', needAuth: true });
     return;
   }
 
-  const payload = await verifyCookie(signed);
-  if (!payload) {
-    reply.code(401).send({ error: 'Invalid session', needAuth: true });
-    return;
-  }
-
-  const [sub, exp] = payload.split('.');
-  if (Number(exp) < Date.now()) {
+  const payload = JSON.parse(session.value) as { sub: string; exp: number };
+  if (payload.exp < Date.now()) {
     reply.code(401).send({ error: 'Session expired', needAuth: true });
     return;
   }
 
-  const user = await loadUser(sub);
+  const user = await loadUser(payload.sub);
   if (!user) {
     reply.code(401).send({ error: 'User not found', needAuth: true });
     return;
@@ -112,24 +83,24 @@ export async function authMiddleware(req: FastifyRequest, reply: FastifyReply): 
 
 async function setSession(reply: FastifyReply, sub: string): Promise<void> {
   const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
-  const val = `${sub}.${exp}`;
-  const signed = await signCookie(val);
   const secure = PUBLIC_URL.startsWith('https');
-  reply.header('set-cookie', `${COOKIE_NAME}=${encodeURIComponent(signed)}; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=${7 * 24 * 60 * 60}`);
+  reply.setCookie('track_session', JSON.stringify({ sub, exp }), {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'lax',
+    secure,
+    maxAge: 7 * 24 * 60 * 60,
+    signed: true,
+  });
 }
 
-export function setupAuth(app: any): void {
+export function setupAuth(app: FastifyInstance): void {
   app.get('/auth/login', async (req: FastifyRequest<{ Querystring: { returnTo?: string } }>, reply: FastifyReply) => {
     if (!AUTH_ENABLED) {
       reply.redirect('/');
       return;
     }
-    const returnTo = req.query.returnTo || '/';
-    const url = new URL(req.url, PUBLIC_URL);
-    if (url.host !== new URL(PUBLIC_URL).host) {
-      reply.redirect(`${PUBLIC_URL}/auth/start?returnTo=${encodeURIComponent(returnTo)}`);
-      return;
-    }
+    const returnTo = req.query.returnTo && req.query.returnTo.startsWith('/') ? req.query.returnTo : '/';
     reply.redirect(`/auth/start?returnTo=${encodeURIComponent(returnTo)}`);
   });
 
@@ -143,6 +114,8 @@ export function setupAuth(app: any): void {
     const redirect_uri = `${PUBLIC_URL}/auth/callback`;
     const code_verifier = client.randomPKCECodeVerifier();
     const code_challenge = await client.calculatePKCECodeChallenge(code_verifier);
+    const returnTo = req.query.returnTo && req.query.returnTo.startsWith('/') ? req.query.returnTo : '/';
+
     const parameters: Record<string, string> = {
       redirect_uri,
       scope: 'openid profile email',
@@ -151,11 +124,16 @@ export function setupAuth(app: any): void {
     };
 
     const authUrl = client.buildAuthorizationUrl(config, parameters);
-    const state = `${parameters.state}.${req.query.returnTo || '/'}`;
-    const stateVal = `${state}.${code_verifier}`;
-    const stateSigned = await signCookie(stateVal);
+    const stateData = JSON.stringify({ state: parameters.state, verifier: code_verifier, returnTo });
     const secure = PUBLIC_URL.startsWith('https');
-    reply.header('set-cookie', `${STATE_COOKIE}=${encodeURIComponent(stateSigned)}; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=600`);
+    reply.setCookie('track_state', stateData, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure,
+      maxAge: 600,
+      signed: true,
+    });
     reply.redirect(authUrl.href);
   });
 
@@ -174,25 +152,24 @@ export function setupAuth(app: any): void {
       return;
     }
 
-    const signed = parseCookie(req.headers.cookie, STATE_COOKIE);
-    if (!signed) throw new HttpError(400, 'Missing state cookie');
+    const stateCookie = req.unsignCookie(req.cookies.track_state || '');
+    if (!stateCookie.valid || !stateCookie.value) throw new HttpError(400, 'Missing or invalid state cookie');
 
-    const stateVal = await verifyCookie(signed);
-    if (!stateVal) throw new HttpError(400, 'Invalid state cookie');
-
-    const [expectedState, returnTo, code_verifier] = stateVal.split('.');
-    if (req.query.state !== expectedState) throw new HttpError(400, 'State mismatch');
+    const stateData = JSON.parse(stateCookie.value) as { state: string; verifier: string; returnTo: string };
+    if (req.query.state !== stateData.state) throw new HttpError(400, 'State mismatch');
 
     const config = await getConfig();
     const tokens = await client.authorizationCodeGrant(config, new URL(req.url, PUBLIC_URL), {
-      pkceCodeVerifier: code_verifier,
-      expectedState,
+      pkceCodeVerifier: stateData.verifier,
+      expectedState: stateData.state,
     });
 
     const claims = tokens.claims();
+    if (!claims) throw new HttpError(400, 'No claims in ID token');
     const user = await upsertUser(claims);
     await setSession(reply, user.sub);
-    reply.redirect(returnTo || '/');
+    reply.clearCookie('track_state', { path: '/' });
+    reply.redirect(stateData.returnTo);
   });
 
   app.get('/auth/logout', async (_req: FastifyRequest, reply: FastifyReply) => {
@@ -201,7 +178,7 @@ export function setupAuth(app: any): void {
       return;
     }
     const secure = PUBLIC_URL.startsWith('https');
-    reply.header('set-cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=0`);
+    reply.clearCookie('track_session', { path: '/', httpOnly: true, sameSite: 'lax', secure, signed: true });
     const config = await getConfig();
     const endSessionUrl = new URL(config.serverMetadata().end_session_endpoint!);
     const next = new URL('/', PUBLIC_URL);

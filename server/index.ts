@@ -1,4 +1,5 @@
 import path from 'node:path';
+import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
 import { authMiddleware, setupAuth, type User } from './auth.ts';
@@ -15,6 +16,9 @@ declare module 'fastify' {
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
 
+// Cookie signing
+await app.register(fastifyCookie, { secret: SESSION_SECRET });
+
 // /healthz（无需 auth）
 app.get('/healthz', async (_req, reply) => {
   reply.send({ ok: true });
@@ -30,6 +34,7 @@ setupAuth(app);
 app.addHook('onRequest', async (req, reply) => {
   if (req.url.startsWith('/api/')) {
     await authMiddleware(req, reply);
+    if (reply.sent) return reply;
   }
 });
 
