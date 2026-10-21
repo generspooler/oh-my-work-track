@@ -3,7 +3,6 @@ import * as client from 'openid-client';
 import { EA_AUTH_URL, EA_CLIENT_ID, EA_CLIENT_SECRET, EA_CLIENT_SLUG, PUBLIC_URL, SESSION_SECRET } from './config.ts';
 import { get, now, run } from './db.ts';
 import { HttpError } from './repo.ts';
-import { seedUser } from './seed.ts';
 
 const AUTH_ENABLED = Boolean(EA_CLIENT_ID);
 
@@ -47,8 +46,6 @@ async function upsertUser(claims: client.IDToken): Promise<User> {
      ON DUPLICATE KEY UPDATE username = VALUES(username), name = VALUES(name), email = VALUES(email), updated_at = VALUES(updated_at)`,
     sub, username, name, email, t, t,
   );
-  const isNew = (await get<{ n: number }>('SELECT COUNT(*) AS n FROM sections WHERE user_id = ?', sub))?.n === 0;
-  if (isNew) await seedUser(sub);
   return { sub, username, name, email };
 }
 

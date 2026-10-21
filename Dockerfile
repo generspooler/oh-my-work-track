@@ -10,7 +10,6 @@ RUN npm ci --no-fund --no-audit
 COPY shared ./shared
 COPY server ./server
 COPY web ./web
-COPY seed ./seed
 COPY vite.config.ts tsconfig.json ./
 RUN npm run build
 

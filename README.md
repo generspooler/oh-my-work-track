@@ -73,7 +73,7 @@ tsx scripts/migrate-sqlite-to-mysql.ts --username luoyuanhao --sqlite-path data/
 ## 数据隔离
 
 - 每个 EA 账号看到自己的数据（sections / tracks / todos / logs / reports / settings）
-- 首次登录时自动导入示例数据（`seed/seed.example.json`）
+- 首次登录是空白看板，不预置示例数据
 - 多租户架构，所有表按 `user_id` (= EA sub) 隔离
 
 ## License
