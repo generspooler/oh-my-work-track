@@ -8,11 +8,11 @@ const url = new URL(DB_URL);
 export const pool = mysql.createPool({
   host: url.hostname,
   port: Number(url.port) || 3306,
-  user: url.username,
-  password: url.password,
+  user: decodeURIComponent(url.username),
+  password: decodeURIComponent(url.password),
   database: url.pathname.slice(1),
   connectionLimit: 10,
-  timezone: '+08:00',
+  charset: 'utf8mb4',
 });
 
 const txContext = new AsyncLocalStorage<mysql.PoolConnection>();

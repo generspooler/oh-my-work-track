@@ -1,56 +1,70 @@
 #!/usr/bin/env python3
 """把 deploy/secrets.<env>.env 合入 app.yaml，写出 deploy/.app.yaml（已 gitignore）。
-用法：python deploy/render-app.py --env dev && appctl up -f deploy/.app.yaml --env dev --wait
+
+用法：python3 deploy/render-app.py --env dev && appctl up -f deploy/.app.yaml --env dev --wait
+
+只合入本次要部署的环境的密钥；app.yaml 里其他环境的覆盖项原样保留，
+所以先 deploy dev 再 deploy prod 不会把 dev 的密钥冲掉。
 """
-import argparse, sys, json
+import argparse
+import os
+import sys
 from pathlib import Path
+
+import yaml
 
 HERE = Path(__file__).resolve().parent
 ENVS = ("dev", "prod")
 
-def read_env_file(p: Path) -> dict[str, str]:
-    out = {}
-    for line in p.read_text(encoding="utf-8").splitlines():
+
+def read_env_file(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        k, sep, v = line.partition("=")
+        key, sep, value = line.partition("=")
         if not sep:
-            raise SystemExit(f"{p.name}: 无法解析的行 {line!r}")
-        v = v.strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
-            v = v[1:-1]
-        out[k.strip()] = v
+            raise SystemExit(f"{path.name}: 无法解析的行 {line!r}")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        if value:
+            out[key.strip()] = value
     return out
 
-def render(app: dict, secrets: dict[str, dict[str, str]]) -> dict:
+
+def render(app: dict, env: str, secrets: dict[str, str]) -> dict:
     comp = next(c for c in app["components"] if c["name"] == "web")
     overrides = comp.setdefault("envOverrides", {})
-    for env, kv in secrets.items():
-        items = [x for x in overrides.get(env, []) if x["name"] not in kv]
-        overrides[env] = items + [{"name": k, "value": v} for k, v in kv.items() if v]
+    kept = [x for x in (overrides.get(env) or []) if x["name"] not in secrets]
+    overrides[env] = kept + [{"name": k, "value": v} for k, v in secrets.items()]
     return app
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--env", choices=ENVS, help="要部署的环境")
+    ap.add_argument("--env", choices=ENVS, required=True)
     ap.add_argument("--app", default=str(HERE.parent / "app.yaml"))
     ap.add_argument("--out", default=str(HERE / ".app.yaml"))
     a = ap.parse_args()
-    secrets = {e: read_env_file(HERE / f"secrets.{e}.env") for e in ENVS if (HERE / f"secrets.{e}.env").exists()}
-    if a.env and a.env not in secrets:
-        raise SystemExit(f"找不到 deploy/secrets.{a.env}.env（参照 deploy/secrets.example.env）")
-    app = json.loads(Path(a.app).read_text(encoding="utf-8"))
-    if a.env:
-        app["environment"] = a.env
+
+    secrets_file = HERE / f"secrets.{a.env}.env"
+    if not secrets_file.exists():
+        raise SystemExit(f"找不到 {secrets_file}（参照 deploy/secrets.example.env）")
+
+    app = yaml.safe_load(Path(a.app).read_text(encoding="utf-8"))
+    app["environment"] = a.env
     out = Path(a.out)
-    out.write_text(json.dumps(render(app, secrets), ensure_ascii=False, indent=2), encoding="utf-8")
-    out.chmod(0o600)
-    skipped = [e for e in ENVS if e not in secrets]
-    print(f"已写出 {out}（合入：{', '.join(secrets) or '无'}"
-          f"{'；未合入：' + ', '.join(skipped) + '（部署后这些环境的密钥覆盖项可能被清空）' if skipped else ''}）",
-          file=sys.stderr)
+    out.write_text(
+        yaml.safe_dump(render(app, a.env, read_env_file(secrets_file)),
+                       allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    os.chmod(out, 0o600)
+    print(f"已写出 {out}（环境 {a.env}）", file=sys.stderr)
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

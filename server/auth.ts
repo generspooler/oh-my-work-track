@@ -30,6 +30,12 @@ export interface User {
 
 const LOCAL_USER: User = { sub: 'local', username: 'local', name: '本地开发', email: '' };
 
+// 只接受站内相对路径，避免被当成跳转跳板
+function safeReturnTo(value: string | undefined): string {
+  if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '/';
+  return value;
+}
+
 async function upsertUser(claims: client.IDToken): Promise<User> {
   const sub = String(claims.sub);
   const username = String(claims.preferred_username || sub);
@@ -100,8 +106,7 @@ export function setupAuth(app: FastifyInstance): void {
       reply.redirect('/');
       return;
     }
-    const returnTo = req.query.returnTo && req.query.returnTo.startsWith('/') ? req.query.returnTo : '/';
-    reply.redirect(`/auth/start?returnTo=${encodeURIComponent(returnTo)}`);
+    reply.redirect(`/auth/start?returnTo=${encodeURIComponent(safeReturnTo(req.query.returnTo))}`);
   });
 
   app.get('/auth/start', async (req: FastifyRequest<{ Querystring: { returnTo?: string } }>, reply: FastifyReply) => {
@@ -114,17 +119,18 @@ export function setupAuth(app: FastifyInstance): void {
     const redirect_uri = `${PUBLIC_URL}/auth/callback`;
     const code_verifier = client.randomPKCECodeVerifier();
     const code_challenge = await client.calculatePKCECodeChallenge(code_verifier);
-    const returnTo = req.query.returnTo && req.query.returnTo.startsWith('/') ? req.query.returnTo : '/';
+    const state = client.randomState();
 
     const parameters: Record<string, string> = {
       redirect_uri,
       scope: 'openid profile email',
       code_challenge,
       code_challenge_method: 'S256',
+      state,
     };
 
     const authUrl = client.buildAuthorizationUrl(config, parameters);
-    const stateData = JSON.stringify({ state: parameters.state, verifier: code_verifier, returnTo });
+    const stateData = JSON.stringify({ state, verifier: code_verifier, returnTo: safeReturnTo(req.query.returnTo) });
     const secure = PUBLIC_URL.startsWith('https');
     reply.setCookie('track_state', stateData, {
       path: '/',
