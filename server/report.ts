@@ -1,6 +1,6 @@
 import type { LogType, ReportContent, ReportResponse, TrackStatus } from '../shared/types.ts';
 import { LOG_TYPE_LABEL } from '../shared/types.ts';
-import { db, now } from './db.ts';
+import { all, get, now, run } from './db.ts';
 import { HttpError } from './repo.ts';
 
 const ITEM_MAX = 80;
@@ -13,13 +13,11 @@ function parseMonth(month: string): { y: number; m: number } {
   return { y, m };
 }
 
-/** 本地时间的月初，monthOffset 为相对 month 的偏移 */
 function monthStart(month: string, monthOffset = 0): string {
   const { y, m } = parseMonth(month);
   return new Date(y, m - 1 + monthOffset, 1).toISOString();
 }
 
-/** Markdown → 单行纯文本，用于月报条目 */
 function plain(md: string): string {
   const text = md
     .replace(/```[\s\S]*?```/g, ' ')
@@ -61,39 +59,38 @@ interface LogRow {
   track_ids: number[];
 }
 
-function loadTracks(): Map<number, TrackRow> {
-  const rows = db
-    .prepare(
-      `SELECT t.id, t.section_id, t.parent_id, t.title, t.status, t.next_step, t.pinned, t.sort, s.sort AS section_sort
-       FROM tracks t JOIN sections s ON s.id = t.section_id`,
-    )
-    .all() as unknown as TrackRow[];
+async function loadTracks(uid: string): Promise<Map<number, TrackRow>> {
+  const rows = await all<TrackRow>(
+    `SELECT t.id, t.section_id, t.parent_id, t.title, t.status, t.next_step, t.pinned, t.sort, s.sort AS section_sort
+     FROM tracks t JOIN sections s ON s.id = t.section_id WHERE t.user_id = ?`,
+    uid,
+  );
   return new Map(rows.map((r) => [r.id, r]));
 }
 
-function loadLogs(from: string, to: string, types?: LogType[]): LogRow[] {
+async function loadLogs(uid: string, from: string, to: string, types?: LogType[]): Promise<LogRow[]> {
   const typeFilter = types ? `AND l.type IN (${types.map(() => '?').join(', ')})` : '';
-  return db
-    .prepare(
+  const params: unknown[] = [uid, from, to, ...(types ?? [])];
+  return (
+    await all<LogRow & { track_ids: string | null }>(
       `SELECT l.id, l.time, l.type, l.content,
               (SELECT GROUP_CONCAT(track_id) FROM log_tracks WHERE log_id = l.id) AS track_ids
-       FROM logs l WHERE l.time >= ? AND l.time < ? ${typeFilter}
+       FROM logs l WHERE l.user_id = ? AND l.time >= ? AND l.time < ? ${typeFilter}
        ORDER BY l.time, l.id`,
+      ...params,
     )
-    .all(from, to, ...(types ?? []))
-    .map((r) => ({
-      id: Number(r.id),
-      time: String(r.time),
-      type: r.type as LogType,
-      content: String(r.content),
-      track_ids: r.track_ids ? String(r.track_ids).split(',').map(Number) : [],
-    }));
+  ).map((r) => ({
+    id: r.id,
+    time: r.time,
+    type: r.type,
+    content: r.content,
+    track_ids: r.track_ids ? String(r.track_ids).split(',').map(Number) : [],
+  }));
 }
 
 const trackOrder = (a: TrackRow, b: TrackRow) =>
   a.section_sort - b.section_sort || b.pinned - a.pinned || a.sort - b.sort || a.id - b.id;
 
-/** 顶层事项（子事项归到父事项） */
 function rootOf(id: number, tracks: Map<number, TrackRow>): TrackRow | undefined {
   const t = tracks.get(id);
   return t?.parent_id ? tracks.get(t.parent_id) : t;
@@ -102,21 +99,21 @@ function rootOf(id: number, tracks: Map<number, TrackRow>): TrackRow | undefined
 function describeLog(log: LogRow): string {
   const text = plain(log.content);
   const label = LOG_TYPE_LABEL[log.type];
-  // "完成：xxx" 这类自动记录本身已带类型字样
   const withLabel = log.type === 'progress' || text.startsWith(label) ? text : `${label}：${text}`;
   return `${shortDate(log.time)} ${withLabel}`;
 }
 
 const numbered = (lines: string[]) => lines.map((l, i) => `${i + 1}. ${l}`).join('\n');
 
-function draftProgress(month: string, tracks: Map<number, TrackRow>): string {
+async function draftProgress(uid: string, month: string, tracks: Map<number, TrackRow>): Promise<string> {
   const from = monthStart(month, -1);
   const to = monthStart(month);
-  const logs = loadLogs(from, to).filter((l) => l.type !== 'risk' && l.type !== 'support');
+  const logs = await loadLogs(uid, from, to);
+  const filtered = logs.filter((l) => l.type !== 'risk' && l.type !== 'support');
 
   const byRoot = new Map<number, string[]>();
   const loose: string[] = [];
-  for (const log of logs) {
+  for (const log of filtered) {
     const roots = [...new Set(log.track_ids.map((id) => rootOf(id, tracks)).filter(Boolean))] as TrackRow[];
     if (!roots.length) loose.push(describeLog(log));
     for (const root of roots) byRoot.set(root.id, [...(byRoot.get(root.id) ?? []), describeLog(log)]);
@@ -128,8 +125,7 @@ function draftProgress(month: string, tracks: Map<number, TrackRow>): string {
     .map((t) => `${t.title}：${byRoot.get(t.id)!.join('；')}。`);
   if (loose.length) lines.push(`其他：${loose.join('；')}。`);
 
-  // 风险卡点：风险类记录（上月至今）+ 当前搁置的事项
-  const risks = loadLogs(from, monthStart(month, 1), ['risk']).map((log) => {
+  const risks = (await loadLogs(uid, from, monthStart(month, 1), ['risk'])).map((log) => {
     const root = log.track_ids.map((id) => rootOf(id, tracks)).find(Boolean);
     return `${root ? `${root.title}：` : ''}${plain(log.content)}（${shortDate(log.time)}）`;
   });
@@ -143,7 +139,7 @@ function draftProgress(month: string, tracks: Map<number, TrackRow>): string {
   return parts.join('\n\n');
 }
 
-function draftPlan(tracks: Map<number, TrackRow>): string {
+async function draftPlan(uid: string, tracks: Map<number, TrackRow>): Promise<string> {
   const all = [...tracks.values()];
   const open = (t: TrackRow) => t.status === 'active' || t.status === 'todo';
   const lines = all
@@ -161,62 +157,64 @@ function draftPlan(tracks: Map<number, TrackRow>): string {
       return line;
     });
 
-  const todos = db
-    .prepare('SELECT content FROM todos WHERE done = 0 AND archived = 0 ORDER BY sort, id')
-    .all()
-    .map((r) => plain(String(r.content)));
-  if (todos.length) lines.push(`其他：${todos.join('、')}`);
+  const todos = await all<{ content: string }>('SELECT content FROM todos WHERE user_id = ? AND done = 0 AND archived = 0 ORDER BY sort, id', uid);
+  if (todos.length) lines.push(`其他：${todos.map((r) => plain(String(r.content))).join('、')}`);
 
   return lines.length ? numbered(lines) : '（暂无进行中的事项）';
 }
 
-function draftSupport(month: string, tracks: Map<number, TrackRow>): string {
-  const lines = loadLogs(monthStart(month, -1), monthStart(month, 1), ['support']).map((log) => {
+async function draftSupport(uid: string, month: string, tracks: Map<number, TrackRow>): Promise<string> {
+  const lines = (await loadLogs(uid, monthStart(month, -1), monthStart(month, 1), ['support'])).map((log) => {
     const root = log.track_ids.map((id) => rootOf(id, tracks)).find(Boolean);
     return `${plain(log.content)}${root ? `（${root.title}）` : ''}`;
   });
   return lines.length ? numbered(lines) : '（暂无）';
 }
 
-export function draftReport(month: string): ReportContent {
+export async function draftReport(uid: string, month: string): Promise<ReportContent> {
   parseMonth(month);
-  const tracks = loadTracks();
+  const tracks = await loadTracks(uid);
   return {
-    progress: draftProgress(month, tracks),
-    plan: draftPlan(tracks),
-    support: draftSupport(month, tracks),
+    progress: await draftProgress(uid, month, tracks),
+    plan: await draftPlan(uid, tracks),
+    support: await draftSupport(uid, month, tracks),
   };
 }
 
-export function getReport(month: string): ReportResponse {
-  const draft = draftReport(month);
-  const row = db.prepare('SELECT * FROM reports WHERE month = ?').get(month);
+export async function getReport(uid: string, month: string): Promise<ReportResponse> {
+  const draft = await draftReport(uid, month);
+  const row = await get<{ progress: string; plan: string; support: string; updated_at: string }>(
+    'SELECT progress, plan, support, updated_at FROM reports WHERE user_id = ? AND month = ?',
+    uid, month,
+  );
   return {
     month,
     draft,
     saved: row
       ? {
-          progress: String(row.progress),
-          plan: String(row.plan),
-          support: String(row.support),
-          updated_at: String(row.updated_at),
+          progress: row.progress,
+          plan: row.plan,
+          support: row.support,
+          updated_at: row.updated_at,
         }
       : null,
   };
 }
 
-export function saveReport(month: string, body: any): ReportResponse {
+export async function saveReport(uid: string, month: string, body: unknown): Promise<ReportResponse> {
   parseMonth(month);
+  const obj = body && typeof body === 'object' ? body : {};
   const field = (k: string) => {
-    const v = body?.[k];
+    const v = k in obj ? (obj as Record<string, unknown>)[k] : undefined;
     if (typeof v !== 'string') throw new HttpError(400, `缺少字段：${k}`);
     if (v.length > 20000) throw new HttpError(400, `${k} 过长`);
     return v;
   };
-  db.prepare(
-    `INSERT INTO reports (month, progress, plan, support, updated_at) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(month) DO UPDATE SET progress = excluded.progress, plan = excluded.plan,
-       support = excluded.support, updated_at = excluded.updated_at`,
-  ).run(month, field('progress'), field('plan'), field('support'), now());
-  return getReport(month);
+  const t = now();
+  await run(
+    `INSERT INTO reports (user_id, month, progress, plan, support, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE progress = VALUES(progress), plan = VALUES(plan), support = VALUES(support), updated_at = VALUES(updated_at)`,
+    uid, month, field('progress'), field('plan'), field('support'), t,
+  );
+  return getReport(uid, month);
 }

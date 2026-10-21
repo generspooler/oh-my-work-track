@@ -1,125 +1,213 @@
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import * as client from 'openid-client';
+import { EA_AUTH_URL, EA_CLIENT_ID, EA_CLIENT_SECRET, PUBLIC_URL, SESSION_SECRET } from './config.ts';
+import { get, now, run } from './db.ts';
+import { HttpError } from './repo.ts';
+import { seedUser } from './seed.ts';
 
-// EA 认证配置
-const EA_AUTH_URL = process.env.EA_AUTH_URL || 'https://auth.ea.modelbest.co';
-const CLIENT_ID = process.env.EA_CLIENT_ID || 'personal-track-dev';
-const CLIENT_SECRET = process.env.EA_CLIENT_SECRET || '';
-const REDIRECT_URI = process.env.EA_REDIRECT_URI || 'http://localhost:4321/auth/callback';
+const AUTH_ENABLED = Boolean(EA_CLIENT_ID);
 
-let config: client.Configuration | null = null;
+let configPromise: Promise<client.Configuration> | null = null;
 
-export interface UserInfo {
+async function getConfig(): Promise<client.Configuration> {
+  if (configPromise) return configPromise;
+  configPromise = client.discovery(new URL(EA_AUTH_URL), EA_CLIENT_ID, EA_CLIENT_SECRET || undefined)
+    .catch((err) => {
+      configPromise = null;
+      throw err;
+    });
+  return configPromise;
+}
+
+export interface User {
   sub: string;
-  preferred_username: string;
+  username: string;
   name: string;
   email: string;
-  roles?: string[];
-  env?: string;
-  account_type?: string;
-  feishu_user_id?: string;
-  avatar?: string;
 }
 
-/**
- * 初始化 OIDC 客户端
- */
-export async function initOIDC() {
-  try {
-    const issuerUrl = new URL(`${EA_AUTH_URL}/application/o/${CLIENT_ID}/`);
-    config = await client.discovery(
-      issuerUrl,
-      CLIENT_ID,
-      CLIENT_SECRET
-    );
+const LOCAL_USER: User = { sub: 'local', username: 'local', name: '本地开发', email: '' };
 
-    console.log('OIDC 客户端初始化成功');
-    return config;
-  } catch (error) {
-    console.error('OIDC 客户端初始化失败:', error);
-    throw error;
+async function upsertUser(claims: client.TokenEndpointResponse['claims']): Promise<User> {
+  const sub = String(claims.sub);
+  const username = String(claims.preferred_username || sub);
+  const name = String(claims.name || username);
+  const email = String(claims.email || '');
+  const t = now();
+  await run(
+    `INSERT INTO users (sub, username, name, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE username = VALUES(username), name = VALUES(name), email = VALUES(email), updated_at = VALUES(updated_at)`,
+    sub, username, name, email, t, t,
+  );
+  const isNew = (await get<{ n: number }>('SELECT COUNT(*) AS n FROM sections WHERE user_id = ?', sub))?.n === 0;
+  if (isNew) await seedUser(sub);
+  return { sub, username, name, email };
+}
+
+export async function loadUser(sub: string): Promise<User | null> {
+  const row = await get<{ sub: string; username: string; name: string; email: string }>(
+    'SELECT sub, username, name, email FROM users WHERE sub = ?',
+    sub,
+  );
+  return row ? { sub: row.sub, username: row.username, name: row.name, email: row.email } : null;
+}
+
+const COOKIE_NAME = 'track_session';
+const STATE_COOKIE = 'track_state';
+
+function signCookie(val: string): string {
+  const crypto = globalThis.crypto;
+  const key = new TextEncoder().encode(SESSION_SECRET);
+  return crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+    .then((k) => crypto.subtle.sign('HMAC', k, new TextEncoder().encode(val)))
+    .then((sig) => `${val}.${Buffer.from(sig).toString('base64url')}`);
+}
+
+async function verifyCookie(signed: string): Promise<string | null> {
+  const [val, sig] = signed.split('.');
+  if (!val || !sig) return null;
+  const expected = await signCookie(val);
+  if (signed !== expected) return null;
+  return val;
+}
+
+function parseCookie(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  const match = cookieHeader.match(new RegExp(`(?:^|;)\\s*${name}=([^;]+)`));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+export async function authMiddleware(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+  if (!AUTH_ENABLED) {
+    req.user = LOCAL_USER;
+    return;
   }
+
+  const signed = parseCookie(req.headers.cookie, COOKIE_NAME);
+  if (!signed) {
+    reply.code(401).send({ error: 'Unauthorized', needAuth: true });
+    return;
+  }
+
+  const payload = await verifyCookie(signed);
+  if (!payload) {
+    reply.code(401).send({ error: 'Invalid session', needAuth: true });
+    return;
+  }
+
+  const [sub, exp] = payload.split('.');
+  if (Number(exp) < Date.now()) {
+    reply.code(401).send({ error: 'Session expired', needAuth: true });
+    return;
+  }
+
+  const user = await loadUser(sub);
+  if (!user) {
+    reply.code(401).send({ error: 'User not found', needAuth: true });
+    return;
+  }
+
+  req.user = user;
 }
 
-/**
- * 生成授权 URL
- */
-export async function getAuthorizationUrl(): Promise<{ url: string; codeVerifier: string; state: string }> {
-  if (!config) throw new Error('OIDC 客户端未初始化');
+async function setSession(reply: FastifyReply, sub: string): Promise<void> {
+  const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
+  const val = `${sub}.${exp}`;
+  const signed = await signCookie(val);
+  const secure = PUBLIC_URL.startsWith('https');
+  reply.header('set-cookie', `${COOKIE_NAME}=${encodeURIComponent(signed)}; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=${7 * 24 * 60 * 60}`);
+}
 
-  const codeVerifier = client.randomPKCECodeVerifier();
-  const codeChallenge = await client.calculatePKCECodeChallenge(codeVerifier);
-  const state = client.randomState();
-
-  const authorizationUrl = client.buildAuthorizationUrl(config, {
-    redirect_uri: REDIRECT_URI,
-    scope: 'openid profile email roles env account_type offline_access',
-    code_challenge: codeChallenge,
-    code_challenge_method: 'S256',
-    state,
+export function setupAuth(app: any): void {
+  app.get('/auth/login', async (req: FastifyRequest<{ Querystring: { returnTo?: string } }>, reply: FastifyReply) => {
+    if (!AUTH_ENABLED) {
+      reply.redirect('/');
+      return;
+    }
+    const returnTo = req.query.returnTo || '/';
+    const url = new URL(req.url, PUBLIC_URL);
+    if (url.host !== new URL(PUBLIC_URL).host) {
+      reply.redirect(`${PUBLIC_URL}/auth/start?returnTo=${encodeURIComponent(returnTo)}`);
+      return;
+    }
+    reply.redirect(`/auth/start?returnTo=${encodeURIComponent(returnTo)}`);
   });
 
-  return { url: authorizationUrl.href, codeVerifier, state };
-}
-
-/**
- * 用授权码换取 token
- */
-export async function exchangeCode(
-  code: string,
-  codeVerifier: string
-): Promise<client.TokenEndpointResponse> {
-  if (!config) throw new Error('OIDC 客户端未初始化');
-
-  const currentUrl = new URL(REDIRECT_URI);
-  currentUrl.searchParams.set('code', code);
-
-  const tokens = await client.authorizationCodeGrant(
-    config,
-    currentUrl,
-    {
-      pkceCodeVerifier: codeVerifier,
-      expectedState: undefined, // state 已在调用方验证
+  app.get('/auth/start', async (req: FastifyRequest<{ Querystring: { returnTo?: string } }>, reply: FastifyReply) => {
+    if (!AUTH_ENABLED) {
+      reply.redirect('/');
+      return;
     }
-  );
 
-  return tokens;
-}
+    const config = await getConfig();
+    const redirect_uri = `${PUBLIC_URL}/auth/callback`;
+    const code_verifier = client.randomPKCECodeVerifier();
+    const code_challenge = await client.calculatePKCECodeChallenge(code_verifier);
+    const parameters: Record<string, string> = {
+      redirect_uri,
+      scope: 'openid profile email',
+      code_challenge,
+      code_challenge_method: 'S256',
+    };
 
-/**
- * 获取用户信息
- */
-export async function getUserInfo(accessToken: string, expectedSub?: string): Promise<UserInfo> {
-  if (!config) throw new Error('OIDC 客户端未初始化');
+    const authUrl = client.buildAuthorizationUrl(config, parameters);
+    const state = `${parameters.state}.${req.query.returnTo || '/'}`;
+    const stateVal = `${state}.${code_verifier}`;
+    const stateSigned = await signCookie(stateVal);
+    const secure = PUBLIC_URL.startsWith('https');
+    reply.header('set-cookie', `${STATE_COOKIE}=${encodeURIComponent(stateSigned)}; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=600`);
+    reply.redirect(authUrl.href);
+  });
 
-  const userinfo = await client.fetchUserInfo(
-    config,
-    accessToken,
-    expectedSub || '' // 传空字符串而不是 undefined
-  );
-  
-  return userinfo as UserInfo;
-}
+  app.get('/auth/callback', async (req: FastifyRequest<{ Querystring: { code?: string; state?: string; error?: string; error_description?: string } }>, reply: FastifyReply) => {
+    if (!AUTH_ENABLED) {
+      reply.redirect('/');
+      return;
+    }
 
-/**
- * 刷新 token
- */
-export async function refreshToken(refreshToken: string): Promise<client.TokenEndpointResponse> {
-  if (!config) throw new Error('OIDC 客户端未初始化');
+    if (req.query.error) {
+      if (req.query.error === 'access_denied') {
+        reply.type('text/html').send(`<!doctype html><html><head><meta charset="utf-8"><title>取消登录</title></head><body><h2>取消登录</h2><p>你取消了登录授权。</p><p><a href="/auth/login">重新登录</a></p></body></html>`);
+        return;
+      }
+      reply.code(400).type('text/html').send(`<!doctype html><html><head><meta charset="utf-8"><title>登录失败</title></head><body><h2>登录失败</h2><p>${req.query.error_description || req.query.error}</p><p><a href="/auth/login">重试</a></p></body></html>`);
+      return;
+    }
 
-  const tokens = await client.refreshTokenGrant(config, refreshToken, {});
-  return tokens;
-}
+    const signed = parseCookie(req.headers.cookie, STATE_COOKIE);
+    if (!signed) throw new HttpError(400, 'Missing state cookie');
 
-/**
- * 登出 URL
- */
-export function getLogoutUrl(idToken?: string): string {
-  const logoutUrl = `${EA_AUTH_URL}/application/o/${CLIENT_ID}/end-session/`;
-  const nextUrl = encodeURIComponent(REDIRECT_URI.replace('/auth/callback', '/'));
-  
-  if (idToken) {
-    return `${logoutUrl}?id_token_hint=${idToken}&post_logout_redirect_uri=${nextUrl}`;
-  }
-  
-  return `${logoutUrl}?next=${nextUrl}`;
+    const stateVal = await verifyCookie(signed);
+    if (!stateVal) throw new HttpError(400, 'Invalid state cookie');
+
+    const [expectedState, returnTo, code_verifier] = stateVal.split('.');
+    if (req.query.state !== expectedState) throw new HttpError(400, 'State mismatch');
+
+    const config = await getConfig();
+    const tokens = await client.authorizationCodeGrant(config, new URL(req.url, PUBLIC_URL), {
+      pkceCodeVerifier: code_verifier,
+      expectedState,
+    });
+
+    const claims = tokens.claims();
+    const user = await upsertUser(claims);
+    await setSession(reply, user.sub);
+    reply.redirect(returnTo || '/');
+  });
+
+  app.get('/auth/logout', async (_req: FastifyRequest, reply: FastifyReply) => {
+    if (!AUTH_ENABLED) {
+      reply.redirect('/');
+      return;
+    }
+    const secure = PUBLIC_URL.startsWith('https');
+    reply.header('set-cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=0`);
+    const config = await getConfig();
+    const endSessionUrl = new URL(config.serverMetadata().end_session_endpoint!);
+    const next = new URL('/', PUBLIC_URL);
+    if (next.hostname.endsWith('.ea.modelbest.co')) {
+      endSessionUrl.searchParams.set('next', next.href);
+    }
+    reply.redirect(endSessionUrl.href);
+  });
 }

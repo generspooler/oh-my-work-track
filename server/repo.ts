@@ -1,7 +1,6 @@
-import type { SQLInputValue } from 'node:sqlite';
 import type { Board, Link, Log, LogPage, LogType, Section, Todo, Track, TrackStatus } from '../shared/types.ts';
 import { LOG_TYPES, TRACK_STATUSES } from '../shared/types.ts';
-import { db, now, transaction } from './db.ts';
+import { all, get, now, run, transaction } from './db.ts';
 
 export class HttpError extends Error {
   statusCode: number;
@@ -11,10 +10,7 @@ export class HttpError extends Error {
   }
 }
 
-type Row = Record<string, SQLInputValue>;
-
-// ---------- 输入校验 ----------
-
+// 输入校验
 function str(v: unknown, field: string, { required = false, max = 20000 } = {}): string | undefined {
   if (v === undefined) {
     if (required) throw new HttpError(400, `缺少字段：${field}`);
@@ -65,28 +61,32 @@ function bool(v: unknown): boolean | undefined {
   return v === undefined ? undefined : Boolean(v);
 }
 
-function updateRow(table: string, id: number, fields: Record<string, SQLInputValue | undefined>): void {
+async function updateRow(table: string, id: number, uid: string, fields: Record<string, unknown>): Promise<void> {
   const keys = Object.keys(fields).filter((k) => fields[k] !== undefined);
   if (!keys.length) return;
-  db.prepare(`UPDATE ${table} SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
-    ...keys.map((k) => fields[k] as SQLInputValue),
+  await run(
+    `UPDATE ${table} SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ? AND user_id = ?`,
+    ...keys.map((k) => fields[k]),
     id,
+    uid,
   );
 }
 
-function nextSort(table: string, where = '1 = 1', ...params: SQLInputValue[]): number {
-  const row = db.prepare(`SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM ${table} WHERE ${where}`).get(...params);
-  return Number(row?.s ?? 1);
+async function nextSort(table: string, uid: string, where = 'user_id = ?', ...params: unknown[]): Promise<number> {
+  const row = await get<{ s: number }>(`SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM ${table} WHERE ${where}`, uid, ...params);
+  return row?.s ?? 1;
 }
 
-function reorder(table: string, ids: number[]): void {
-  transaction(() => {
-    const stmt = db.prepare(`UPDATE ${table} SET sort = ? WHERE id = ?`);
-    ids.forEach((id, i) => stmt.run(i + 1, id));
+async function reorder(table: string, uid: string, ids: number[]): Promise<void> {
+  await transaction(async () => {
+    for (let i = 0; i < ids.length; i++) {
+      await run(`UPDATE ${table} SET sort = ? WHERE id = ? AND user_id = ?`, i + 1, ids[i], uid);
+    }
   });
 }
 
-// ---------- 映射 ----------
+// 映射
+type Row = Record<string, unknown>;
 
 function toSection(r: Row): Section {
   return { id: Number(r.id), name: String(r.name), description: String(r.description), sort: Number(r.sort) };
@@ -135,346 +135,331 @@ function toLog(r: Row): Log {
   };
 }
 
-// ---------- 看板 ----------
-
+// 看板
 const TRACK_SELECT = `
   SELECT t.*,
-    MAX(t.updated_at, COALESCE(
+    GREATEST(t.updated_at, COALESCE(
       (SELECT MAX(l.time) FROM logs l JOIN log_tracks lt ON lt.log_id = l.id WHERE lt.track_id = t.id), ''
     )) AS last_activity,
     (SELECT COUNT(*) FROM log_tracks lt WHERE lt.track_id = t.id) AS log_count
   FROM tracks t`;
 
-export function getBoard(): Board {
-  const sections = db.prepare('SELECT * FROM sections ORDER BY sort, id').all().map(toSection);
-  const tracks = db.prepare(`${TRACK_SELECT} ORDER BY t.sort, t.id`).all().map(toTrack);
-  const todos = db
-    .prepare('SELECT * FROM todos WHERE archived = 0 ORDER BY done, sort, id')
-    .all()
-    .map(toTodo);
-  return { sections, tracks, todos, links_note: getSetting(LINKS_NOTE_KEY) };
+export async function getBoard(uid: string): Promise<Board> {
+  const sections = await all<Section>('SELECT id, name, description, sort FROM sections WHERE user_id = ? ORDER BY sort, id', uid);
+  const tracks = await all<Track>(`${TRACK_SELECT} WHERE t.user_id = ? ORDER BY t.sort, t.id`, uid);
+  const todos = await all<Todo>('SELECT * FROM todos WHERE user_id = ? AND archived = 0 ORDER BY done, sort, id', uid);
+  return { sections: sections.map(toSection), tracks: tracks.map(toTrack), todos: todos.map(toTodo), links_note: await getSetting(uid, LINKS_NOTE_KEY) };
 }
 
-// ---------- 常用链接 ----------
-
+// 常用链接
 const LINKS_NOTE_KEY = 'links_note';
 
-function getSetting(key: string): string {
-  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+async function getSetting(uid: string, key: string): Promise<string> {
+  const row = await get<{ value: string }>('SELECT value FROM settings WHERE user_id = ? AND `key` = ?', uid, key);
   return row ? String(row.value) : '';
 }
 
-export function setSetting(key: string, value: string): void {
-  db.prepare(
-    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-  ).run(key, value, now());
+export async function setSetting(uid: string, key: string, value: string): Promise<void> {
+  const t = now();
+  await run(
+    'INSERT INTO settings (user_id, `key`, value, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)',
+    uid, key, value, t,
+  );
 }
 
-export function saveLinksNote(body: any): { links_note: string } {
-  const content = str(body.content, '链接内容') ?? '';
-  setSetting(LINKS_NOTE_KEY, content);
+export async function saveLinksNote(uid: string, body: unknown): Promise<{ links_note: string }> {
+  const content = str(body && typeof body === 'object' && 'content' in body ? body.content : undefined, '链接内容') ?? '';
+  await setSetting(uid, LINKS_NOTE_KEY, content);
   return { links_note: content };
 }
 
-// ---------- 板块 ----------
-
-export function createSection(body: any): Section {
-  const name = str(body.name, '板块名称', { required: true, max: 100 })!;
-  const description = str(body.description, '描述') ?? '';
-  const res = db
-    .prepare('INSERT INTO sections (name, description, sort, created_at) VALUES (?, ?, ?, ?)')
-    .run(name, description, nextSort('sections'), now());
-  return getSection(Number(res.lastInsertRowid));
+// 板块
+export async function createSection(uid: string, body: unknown): Promise<Section> {
+  const name = str(body && typeof body === 'object' && 'name' in body ? body.name : undefined, '板块名称', { required: true, max: 100 })!;
+  const description = str(body && typeof body === 'object' && 'description' in body ? body.description : undefined, '描述') ?? '';
+  const res = await run(
+    'INSERT INTO sections (user_id, name, description, sort, created_at) VALUES (?, ?, ?, ?, ?)',
+    uid, name, description, await nextSort('sections', uid), now(),
+  );
+  return getSection(uid, res.insertId);
 }
 
-function getSection(id: number): Section {
-  const row = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
+async function getSection(uid: string, id: number): Promise<Section> {
+  const row = await get<Row>('SELECT * FROM sections WHERE id = ? AND user_id = ?', id, uid);
   if (!row) throw new HttpError(404, '板块不存在');
   return toSection(row);
 }
 
-export function updateSection(id: number, body: any): Section {
-  getSection(id);
-  updateRow('sections', id, {
-    name: str(body.name, '板块名称', { required: body.name !== undefined, max: 100 }),
-    description: str(body.description, '描述'),
+export async function updateSection(uid: string, id: number, body: unknown): Promise<Section> {
+  await getSection(uid, id);
+  const obj = body && typeof body === 'object' ? body : {};
+  await updateRow('sections', id, uid, {
+    name: 'name' in obj ? str(obj.name, '板块名称', { required: true, max: 100 }) : undefined,
+    description: 'description' in obj ? str(obj.description, '描述') : undefined,
   });
-  return getSection(id);
+  return getSection(uid, id);
 }
 
-export function deleteSection(id: number): void {
-  getSection(id);
-  db.prepare('DELETE FROM sections WHERE id = ?').run(id);
+export async function deleteSection(uid: string, id: number): Promise<void> {
+  await getSection(uid, id);
+  await run('DELETE FROM sections WHERE id = ? AND user_id = ?', id, uid);
 }
 
-export function reorderSections(body: any): void {
-  reorder('sections', idList(body.ids) ?? []);
+export async function reorderSections(uid: string, body: unknown): Promise<void> {
+  const obj = body && typeof body === 'object' ? body : {};
+  await reorder('sections', uid, 'ids' in obj ? idList(obj.ids) ?? [] : []);
 }
 
-// ---------- 事项 ----------
-
-export function getTrack(id: number): Track {
-  const row = db.prepare(`${TRACK_SELECT} WHERE t.id = ?`).get(id);
+// 事项
+export async function getTrack(uid: string, id: number): Promise<Track> {
+  const row = await get<Row>(`${TRACK_SELECT} WHERE t.id = ? AND t.user_id = ?`, id, uid);
   if (!row) throw new HttpError(404, '事项不存在');
   return toTrack(row);
 }
 
-/** 校验父事项：只允许一级嵌套，父事项必须是顶层事项 */
-function resolveParent(parentId: number, selfId?: number): Track {
-  const parent = getTrack(parentId);
+async function resolveParent(uid: string, parentId: number, selfId?: number): Promise<Track> {
+  const parent = await getTrack(uid, parentId);
   if (parent.id === selfId) throw new HttpError(400, '不能把事项设为自己的子事项');
   if (parent.parent_id !== null) throw new HttpError(400, '只支持一级子事项');
   return parent;
 }
 
-export function createTrack(body: any): Track {
-  const title = str(body.title, '标题', { required: true, max: 300 })!;
-  let sectionId = Number(body.section_id);
+export async function createTrack(uid: string, body: unknown): Promise<Track> {
+  const obj = body && typeof body === 'object' ? body : {};
+  const title = str('title' in obj ? obj.title : undefined, '标题', { required: true, max: 300 })!;
+  let sectionId = 'section_id' in obj ? Number(obj.section_id) : 0;
   let parentId: number | null = null;
-  if (body.parent_id) {
-    const parent = resolveParent(Number(body.parent_id));
+  if ('parent_id' in obj && obj.parent_id) {
+    const parent = await resolveParent(uid, Number(obj.parent_id));
     parentId = parent.id;
     sectionId = parent.section_id;
   }
-  getSection(sectionId);
+  await getSection(uid, sectionId);
   const t = now();
-  const res = db
-    .prepare(
-      `INSERT INTO tracks (section_id, parent_id, title, status, next_step, people, links, pinned, sort, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      sectionId,
-      parentId,
-      title,
-      oneOf(body.status, TRACK_STATUSES, '状态') ?? 'active',
-      str(body.next_step, '下一步') ?? '',
-      JSON.stringify(people(body.people) ?? []),
-      JSON.stringify(links(body.links) ?? []),
-      bool(body.pinned) ? 1 : 0,
-      nextSort('tracks', 'section_id = ?', sectionId),
-      t,
-      t,
-    );
-  return getTrack(Number(res.lastInsertRowid));
+  const res = await run(
+    `INSERT INTO tracks (user_id, section_id, parent_id, title, status, next_step, people, links, pinned, sort, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    uid, sectionId, parentId, title,
+    oneOf('status' in obj ? obj.status : undefined, TRACK_STATUSES, '状态') ?? 'active',
+    str('next_step' in obj ? obj.next_step : undefined, '下一步') ?? '',
+    JSON.stringify('people' in obj ? people(obj.people) ?? [] : []),
+    JSON.stringify('links' in obj ? links(obj.links) ?? [] : []),
+    'pinned' in obj && bool(obj.pinned) ? 1 : 0,
+    await nextSort('tracks', uid, 'user_id = ? AND section_id = ?', sectionId),
+    t, t,
+  );
+  return getTrack(uid, res.insertId);
 }
 
-export function updateTrack(id: number, body: any): Track {
-  return transaction(() => {
-    const before = getTrack(id);
-    const status = oneOf(body.status, TRACK_STATUSES, '状态');
-    let sectionId = body.section_id === undefined ? undefined : Number(body.section_id);
+export async function updateTrack(uid: string, id: number, body: unknown): Promise<Track> {
+  return transaction(async () => {
+    const before = await getTrack(uid, id);
+    const obj = body && typeof body === 'object' ? body : {};
+    const status = 'status' in obj ? oneOf(obj.status, TRACK_STATUSES, '状态') : undefined;
+    let sectionId = 'section_id' in obj && obj.section_id !== undefined ? Number(obj.section_id) : undefined;
     let parentId: number | null | undefined;
 
-    if (body.parent_id !== undefined) {
-      if (body.parent_id === null || body.parent_id === 0) {
+    if ('parent_id' in obj) {
+      if (obj.parent_id === null || obj.parent_id === 0) {
         parentId = null;
       } else {
-        const hasChildren = db.prepare('SELECT 1 FROM tracks WHERE parent_id = ?').get(id);
+        const hasChildren = await get<Row>('SELECT 1 FROM tracks WHERE parent_id = ? AND user_id = ?', id, uid);
         if (hasChildren) throw new HttpError(400, '该事项下已有子事项，不能再设为子事项');
-        const parent = resolveParent(Number(body.parent_id), id);
+        const parent = await resolveParent(uid, Number(obj.parent_id), id);
         parentId = parent.id;
         sectionId = parent.section_id;
       }
     }
-    if (sectionId !== undefined) getSection(sectionId);
+    if (sectionId !== undefined) await getSection(uid, sectionId);
 
     const sectionChanged = sectionId !== undefined && sectionId !== before.section_id;
-    updateRow('tracks', id, {
-      title: str(body.title, '标题', { required: body.title !== undefined, max: 300 }),
+    await updateRow('tracks', id, uid, {
+      title: 'title' in obj ? str(obj.title, '标题', { required: true, max: 300 }) : undefined,
       status,
-      next_step: str(body.next_step, '下一步'),
-      people: body.people === undefined ? undefined : JSON.stringify(people(body.people)),
-      links: body.links === undefined ? undefined : JSON.stringify(links(body.links)),
-      pinned: body.pinned === undefined ? undefined : bool(body.pinned) ? 1 : 0,
+      next_step: 'next_step' in obj ? str(obj.next_step, '下一步') : undefined,
+      people: 'people' in obj ? JSON.stringify(people(obj.people)) : undefined,
+      links: 'links' in obj ? JSON.stringify(links(obj.links)) : undefined,
+      pinned: 'pinned' in obj ? (bool(obj.pinned) ? 1 : 0) : undefined,
       section_id: sectionId,
       parent_id: parentId,
-      sort:
-        body.sort !== undefined
-          ? Number(body.sort)
-          : sectionChanged
-            ? nextSort('tracks', 'section_id = ?', sectionId!)
-            : undefined,
+      sort: 'sort' in obj ? Number(obj.sort) : sectionChanged ? await nextSort('tracks', uid, 'user_id = ? AND section_id = ?', sectionId!) : undefined,
       updated_at: now(),
     });
 
-    // 子事项跟随父事项所在板块
     if (sectionChanged) {
-      db.prepare('UPDATE tracks SET section_id = ? WHERE parent_id = ?').run(sectionId!, id);
+      await run('UPDATE tracks SET section_id = ? WHERE parent_id = ? AND user_id = ?', sectionId!, id, uid);
     }
 
-    // 完成即记录
     if (status === 'done' && before.status !== 'done') {
-      const title = str(body.title, '标题') || before.title;
-      insertLog({ type: 'done', content: `完成：${title}`, links: [], track_ids: [id], time: now() });
+      const updatedTitle = 'title' in obj ? str(obj.title, '标题') : undefined;
+      await insertLog(uid, { type: 'done', content: `完成：${updatedTitle || before.title}`, links: [], track_ids: [id], time: now() });
     }
-    return getTrack(id);
+    return getTrack(uid, id);
   });
 }
 
-export function deleteTrack(id: number): void {
-  getTrack(id);
-  db.prepare('DELETE FROM tracks WHERE id = ?').run(id);
+export async function deleteTrack(uid: string, id: number): Promise<void> {
+  await getTrack(uid, id);
+  await run('DELETE FROM tracks WHERE id = ? AND user_id = ?', id, uid);
 }
 
-export function reorderTracks(body: any): void {
-  reorder('tracks', idList(body.ids) ?? []);
+export async function reorderTracks(uid: string, body: unknown): Promise<void> {
+  const obj = body && typeof body === 'object' ? body : {};
+  await reorder('tracks', uid, 'ids' in obj ? idList(obj.ids) ?? [] : []);
 }
 
-// ---------- 待办 ----------
-
-function getTodo(id: number): Todo {
-  const row = db.prepare('SELECT * FROM todos WHERE id = ?').get(id);
+// 待办
+async function getTodo(uid: string, id: number): Promise<Todo> {
+  const row = await get<Row>('SELECT * FROM todos WHERE id = ? AND user_id = ?', id, uid);
   if (!row) throw new HttpError(404, '待办不存在');
   return toTodo(row);
 }
 
-export function createTodo(body: any): Todo {
-  const content = str(body.content, '待办内容', { required: true, max: 1000 })!;
-  const res = db
-    .prepare('INSERT INTO todos (content, sort, created_at) VALUES (?, ?, ?)')
-    .run(content, nextSort('todos'), now());
-  return getTodo(Number(res.lastInsertRowid));
+export async function createTodo(uid: string, body: unknown): Promise<Todo> {
+  const obj = body && typeof body === 'object' ? body : {};
+  const content = str('content' in obj ? obj.content : undefined, '待办内容', { required: true, max: 1000 })!;
+  const res = await run('INSERT INTO todos (user_id, content, sort, created_at) VALUES (?, ?, ?, ?)', uid, content, await nextSort('todos', uid), now());
+  return getTodo(uid, res.insertId);
 }
 
-export function updateTodo(id: number, body: any): Todo {
-  const before = getTodo(id);
-  const done = bool(body.done);
-  updateRow('todos', id, {
-    content: str(body.content, '待办内容', { required: body.content !== undefined, max: 1000 }),
+export async function updateTodo(uid: string, id: number, body: unknown): Promise<Todo> {
+  const before = await getTodo(uid, id);
+  const obj = body && typeof body === 'object' ? body : {};
+  const done = 'done' in obj ? bool(obj.done) : undefined;
+  await updateRow('todos', id, uid, {
+    content: 'content' in obj ? str(obj.content, '待办内容', { required: true, max: 1000 }) : undefined,
     done: done === undefined ? undefined : done ? 1 : 0,
     done_at: done === undefined || done === before.done ? undefined : done ? now() : null,
   });
-  return getTodo(id);
+  return getTodo(uid, id);
 }
 
-export function deleteTodo(id: number): void {
-  getTodo(id);
-  db.prepare('DELETE FROM todos WHERE id = ?').run(id);
+export async function deleteTodo(uid: string, id: number): Promise<void> {
+  await getTodo(uid, id);
+  await run('DELETE FROM todos WHERE id = ? AND user_id = ?', id, uid);
 }
 
-export function reorderTodos(body: any): void {
-  reorder('todos', idList(body.ids) ?? []);
+export async function reorderTodos(uid: string, body: unknown): Promise<void> {
+  const obj = body && typeof body === 'object' ? body : {};
+  await reorder('todos', uid, 'ids' in obj ? idList(obj.ids) ?? [] : []);
 }
 
-export function archiveDoneTodos(): void {
-  db.prepare('UPDATE todos SET archived = 1 WHERE done = 1').run();
+export async function archiveDoneTodos(uid: string): Promise<void> {
+  await run('UPDATE todos SET archived = 1 WHERE done = 1 AND user_id = ?', uid);
 }
 
-// ---------- 时间流 ----------
-
+// 时间流
 const LOG_SELECT = `
   SELECT l.*, (SELECT GROUP_CONCAT(track_id) FROM log_tracks WHERE log_id = l.id) AS track_ids
   FROM logs l`;
 
-function getLog(id: number): Log {
-  const row = db.prepare(`${LOG_SELECT} WHERE l.id = ?`).get(id);
+async function getLog(uid: string, id: number): Promise<Log> {
+  const row = await get<Row>(`${LOG_SELECT} WHERE l.id = ? AND l.user_id = ?`, id, uid);
   if (!row) throw new HttpError(404, '记录不存在');
   return toLog(row);
 }
 
-export function listLogs(query: any): LogPage {
+export async function listLogs(uid: string, query: Record<string, unknown>): Promise<LogPage> {
   const limit = Math.min(Math.max(Number(query.limit) || 50, 1), 200);
   const offset = Math.max(Number(query.offset) || 0, 0);
-  const where: string[] = [];
-  const params: SQLInputValue[] = [];
+  const where: string[] = ['l.user_id = ?'];
+  const params: unknown[] = [uid];
 
   if (query.track) {
     const trackId = Number(query.track);
     where.push(
       `EXISTS (SELECT 1 FROM log_tracks lt JOIN tracks t ON t.id = lt.track_id
-               WHERE lt.log_id = l.id AND (t.id = ? OR t.parent_id = ?))`,
+               WHERE lt.log_id = l.id AND t.user_id = ? AND (t.id = ? OR t.parent_id = ?))`,
     );
-    params.push(trackId, trackId);
+    params.push(uid, trackId, trackId);
   }
-  if (query.type && LOG_TYPES.includes(query.type)) {
+  if (query.type && LOG_TYPES.includes(query.type as LogType)) {
     where.push('l.type = ?');
     params.push(query.type);
   }
   if (query.section) {
     where.push(
       `EXISTS (SELECT 1 FROM log_tracks lt JOIN tracks t ON t.id = lt.track_id
-               WHERE lt.log_id = l.id AND t.section_id = ?)`,
+               WHERE lt.log_id = l.id AND t.user_id = ? AND t.section_id = ?)`,
     );
-    params.push(Number(query.section));
+    params.push(uid, Number(query.section));
   }
   if (query.person) {
     where.push(
       `EXISTS (SELECT 1 FROM log_tracks lt JOIN tracks t ON t.id = lt.track_id
-               WHERE lt.log_id = l.id AND EXISTS (SELECT 1 FROM json_each(t.people) WHERE value = ?))`,
+               WHERE lt.log_id = l.id AND t.user_id = ? AND JSON_CONTAINS(t.people, JSON_QUOTE(?)))`,
     );
-    params.push(String(query.person));
+    params.push(uid, String(query.person));
   }
   const q = typeof query.q === 'string' ? query.q.trim() : '';
   if (q) {
-    const like = `%${q.replace(/[\\%_]/g, (c: string) => `\\${c}`)}%`;
+    const like = `%${q.replace(/[\\%_!]/g, '!$&')}%`;
     where.push(
-      `(l.content LIKE ? ESCAPE '\\' OR l.links LIKE ? ESCAPE '\\' OR EXISTS (
+      `(l.content LIKE ? ESCAPE '!' OR l.links LIKE ? ESCAPE '!' OR EXISTS (
           SELECT 1 FROM log_tracks lt JOIN tracks t ON t.id = lt.track_id
-          WHERE lt.log_id = l.id AND t.title LIKE ? ESCAPE '\\'))`,
+          WHERE lt.log_id = l.id AND t.user_id = ? AND t.title LIKE ? ESCAPE '!'))`,
     );
-    params.push(like, like, like);
+    params.push(like, like, uid, like);
   }
 
-  const rows = db
-    .prepare(
-      `${LOG_SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-       ORDER BY l.time DESC, l.id DESC LIMIT ? OFFSET ?`,
-    )
-    .all(...params, limit + 1, offset);
+  const rows = await all<Row>(
+    `${LOG_SELECT} WHERE ${where.join(' AND ')}
+     ORDER BY l.time DESC, l.id DESC LIMIT ? OFFSET ?`,
+    ...params, limit + 1, offset,
+  );
   return { logs: rows.slice(0, limit).map(toLog), hasMore: rows.length > limit };
 }
 
-function setLogTracks(logId: number, trackIds: number[]): void {
-  db.prepare('DELETE FROM log_tracks WHERE log_id = ?').run(logId);
-  const stmt = db.prepare('INSERT OR IGNORE INTO log_tracks (log_id, track_id) SELECT ?, id FROM tracks WHERE id = ?');
-  for (const tid of trackIds) stmt.run(logId, tid);
+async function setLogTracks(uid: string, logId: number, trackIds: number[]): Promise<void> {
+  await run('DELETE FROM log_tracks WHERE log_id = ?', logId);
+  for (const tid of trackIds) {
+    await run('INSERT IGNORE INTO log_tracks (log_id, track_id) SELECT ?, id FROM tracks WHERE id = ? AND user_id = ?', logId, tid, uid);
+  }
 }
 
-function insertLog(data: { time: string; type: LogType; content: string; links: Link[]; track_ids: number[] }): number {
+async function insertLog(uid: string, data: { time: string; type: LogType; content: string; links: Link[]; track_ids: number[] }): Promise<number> {
   const t = now();
-  const res = db
-    .prepare('INSERT INTO logs (time, type, content, links, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(data.time, data.type, data.content, JSON.stringify(data.links), t, t);
-  const id = Number(res.lastInsertRowid);
-  setLogTracks(id, data.track_ids);
+  const res = await run('INSERT INTO logs (user_id, time, type, content, links, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', uid, data.time, data.type, data.content, JSON.stringify(data.links), t, t);
+  const id = res.insertId;
+  await setLogTracks(uid, id, data.track_ids);
   return id;
 }
 
-export function createLog(body: any): Log {
-  const content = str(body.content, '内容') ?? '';
-  const logLinks = links(body.links) ?? [];
+export async function createLog(uid: string, body: unknown): Promise<Log> {
+  const obj = body && typeof body === 'object' ? body : {};
+  const content = str('content' in obj ? obj.content : undefined, '内容') ?? '';
+  const logLinks = 'links' in obj ? links(obj.links) ?? [] : [];
   if (!content && !logLinks.length) throw new HttpError(400, '写点内容或附一个链接再记录');
-  const id = transaction(() =>
-    insertLog({
-      time: isoTime(body.time) ?? now(),
-      type: oneOf(body.type, LOG_TYPES, '类型') ?? 'progress',
+  const id = await transaction(async () =>
+    insertLog(uid, {
+      time: isoTime('time' in obj ? obj.time : undefined) ?? now(),
+      type: oneOf('type' in obj ? obj.type : undefined, LOG_TYPES, '类型') ?? 'progress',
       content,
       links: logLinks,
-      track_ids: idList(body.track_ids) ?? [],
+      track_ids: 'track_ids' in obj ? idList(obj.track_ids) ?? [] : [],
     }),
   );
-  return getLog(id);
+  return getLog(uid, id);
 }
 
-export function updateLog(id: number, body: any): Log {
-  getLog(id);
-  transaction(() => {
-    updateRow('logs', id, {
-      time: isoTime(body.time),
-      type: oneOf(body.type, LOG_TYPES, '类型'),
-      content: str(body.content, '内容'),
-      links: body.links === undefined ? undefined : JSON.stringify(links(body.links)),
+export async function updateLog(uid: string, id: number, body: unknown): Promise<Log> {
+  await getLog(uid, id);
+  const obj = body && typeof body === 'object' ? body : {};
+  await transaction(async () => {
+    await updateRow('logs', id, uid, {
+      time: 'time' in obj ? isoTime(obj.time) : undefined,
+      type: 'type' in obj ? oneOf(obj.type, LOG_TYPES, '类型') : undefined,
+      content: 'content' in obj ? str(obj.content, '内容') : undefined,
+      links: 'links' in obj ? JSON.stringify(links(obj.links)) : undefined,
       updated_at: now(),
     });
-    const trackIds = idList(body.track_ids);
-    if (trackIds) setLogTracks(id, trackIds);
+    const trackIds = 'track_ids' in obj ? idList(obj.track_ids) : undefined;
+    if (trackIds) await setLogTracks(uid, id, trackIds);
   });
-  return getLog(id);
+  return getLog(uid, id);
 }
 
-export function deleteLog(id: number): void {
-  getLog(id);
-  db.prepare('DELETE FROM logs WHERE id = ?').run(id);
+export async function deleteLog(uid: string, id: number): Promise<void> {
+  await getLog(uid, id);
+  await run('DELETE FROM logs WHERE id = ? AND user_id = ?', id, uid);
 }

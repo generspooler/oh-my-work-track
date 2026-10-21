@@ -97,8 +97,8 @@ export function App() {
       <div className="boot">
         {loadError ? (
           <>
-            <p>无法连接本地服务：{loadError}</p>
-            <p className="muted">确认已在项目目录运行 npm start，然后刷新页面。</p>
+            <p>加载失败：{loadError}</p>
+            <p className="muted">请稍后刷新重试。</p>
           </>
         ) : (
           <p className="muted">加载中…</p>
@@ -184,6 +184,24 @@ export function App() {
           <button type="button" className="btn" onClick={() => setReportOpen(true)}>
             月报
           </button>
+          {me && (
+            <>
+              <a
+                href="https://auth.ea.modelbest.co/account/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn--ghost"
+                title={me.name}
+              >
+                {me.name}
+              </a>
+              {me.canLogout && (
+                <a href="/auth/logout" className="btn btn--ghost">
+                  退出
+                </a>
+              )}
+            </>
+          )}
         </div>
       </header>
 

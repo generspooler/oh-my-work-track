@@ -1,83 +1,81 @@
 # Personal Track
 
-个人工作跟踪工具：顶部是关键 Track 看板，右侧是待办，下方是按时间记录的工作流水。数据存在本机。
+个人工作跟踪工具，按 EA 账号隔离数据。
 
-需求见 [docs/PRD.md](docs/PRD.md)。
+## 功能
 
-## 部署到 EA 平台
+- 看板：板块 + 事项 + 状态管理
+- 时间流：工作记录（进展 / 风险 / 需求 / 完成）
+- 月报：自动生成草稿（基于记录和事项状态）
+- 待办清单
+- 常用链接
 
-本应用已支持部署到面壁 EA 平台。详见：
+## 技术栈
 
-- [部署指南](docs/DEPLOY.md) - 完整部署流程说明
-- [部署状态](docs/DEPLOYMENT_STATUS.md) - 当前部署进度跟踪
-
-快速部署：
-
-```bash
-# 部署到开发环境
-./scripts/deploy.sh dev deploy
-
-# 查看状态
-./scripts/deploy.sh dev status
-```
-
-## 使用
-
-需要 Node 24 及以上（用到内置的 `node:sqlite` 和 TypeScript 直接运行）。
-
-```bash
-npm install     # 首次
-npm start       # 构建页面并启动，打开 http://localhost:4321
-```
-
-### 初始数据
-
-数据库为空时（首次启动），会按种子文件写入初始的板块、事项、待办和记录：
-
-1. `TRACK_SEED_FILE` 环境变量指定的文件
-2. `seed/seed.local.json`：你自己的数据，已加入 `.gitignore`，不会提交
-3. `seed/seed.example.json`：仓库自带的示例数据
-
-想用自己的数据起步：复制 `seed/seed.example.json` 为 `seed/seed.local.json` 并修改，然后删掉 `data/` 目录重新启动。数据库里已有数据时不会再读取种子文件。
-
-### 快捷操作
-
-| 操作 | 方式 |
-|---|---|
-| 搜索 | `/` |
-| 写记录 | `n` 聚焦输入框，`⌘ + Enter` 提交 |
-| 关联事项 | 在记录里输入 `#`，上下键选择，回车确认 |
-| 附成果链接 | 直接把 URL 粘贴到记录输入框 |
-| 给某个事项记一笔 | 鼠标移到卡片上点「＋ 记录」 |
-| 调整顺序 / 换板块 | 拖动卡片 |
-| 编辑板块 | 板块标题右侧「⋯」 |
-| 维护常用链接 | 待办下方「常用链接」右上角 ✎，按「说明：URL」逐行粘贴，缩进即分组，`⌘ + Enter` 保存 |
-| 写月报 | 顶栏「月报」，草稿自动生成，修改自动保存，可复制全文 |
-| 关闭详情 / 弹窗 | `Esc` |
-
-### 月报
-
-按"上月重点工作进展与风险卡点 / 本月重点工作计划 / 需要的协调与支持"三段生成草稿，每段建议 700 字以内（超出会标红）。平时记录时用「风险」「求助」两种类型，月报里对应板块就会自动带上。
-
-## 数据
-
-- 数据库：`data/track.db`
-- 备份：每天第一次修改前自动复制到 `data/backup/track-YYYYMMDD.db`，保留最近 30 份
-- 迁移到别的电脑：复制整个 `data/` 目录即可
-
-恢复备份：停止服务，用备份文件覆盖 `data/track.db`（并删除同目录下的 `track.db-wal`、`track.db-shm`），再启动。
+- 前端：React 19 + TypeScript + Vite
+- 后端：Fastify + Node 22（native TypeScript）
+- 数据库：MySQL（GaussDB for MySQL on CNAP）
+- 认证：EA 账户中心（OIDC）
 
 ## 开发
 
 ```bash
-npm run dev        # 后端 :4321 + Vite 热更新 :5173
-npm run typecheck
+# 依赖
+npm install
+
+# 本地开发（需要 DB_URL、EA_CLIENT_ID 等环境变量）
+npm run dev
+
+# 构建
+npm run build
+
+# 生产运行
+npm start
 ```
 
-环境变量：`TRACK_PORT`（默认 4321）、`TRACK_DATA_DIR`（默认 `./data`）。
+环境变量见 `deploy/secrets.example.env`。
 
+## 部署
+
+使用 CNAP 平台部署，数据库和 EA 账户中心客户端需提前申请：
+
+1. **数据库**：已提交申请（dev + prod），审批后飞书会发密码
+2. **EA 客户端**：需 EA 管理员在账户中心注册 `personal-track-inner`，回调地址：
+   - `https://personal-track.ea.modelbest.co/auth/callback`
+   - `http://localhost:5009/auth/callback`（本地开发）
+   - admission: `ea:member`（默认可进，不用审核）
+3. **EA 网关路由**：需 EA 管理员在 `router.ea.modelbest.co` 网关添加：
+   ```
+   personal-track.ea.modelbest.co -> personal-track.modelbest.co（CNAP）
+   ```
+
+部署流程：
+
+```bash
+# 1. 创建 secrets 文件（填入数据库密码和 EA 客户端凭据）
+cp deploy/secrets.example.env deploy/secrets.dev.env
+cp deploy/secrets.example.env deploy/secrets.prod.env
+
+# 2. 渲染配置
+python3 deploy/render-app.py --env dev
+
+# 3. 部署
+appctl up -f deploy/.app.yaml --env dev --wait
 ```
-server/   Fastify 接口 + SQLite（node:sqlite）
-shared/   前后端共用类型
-web/      React 页面
+
+首次部署后，owner（luoyuanhao）登录一次生成用户记录，然后运行迁移脚本导入本地数据：
+
+```bash
+export DB_URL=mysql://user:pass@host:3306/db
+tsx scripts/migrate-sqlite-to-mysql.ts --username luoyuanhao --sqlite-path data/track.db
 ```
+
+## 数据隔离
+
+- 每个 EA 账号看到自己的数据（sections / tracks / todos / logs / reports / settings）
+- 首次登录时自动导入示例数据（`seed/seed.example.json`）
+- 多租户架构，所有表按 `user_id` (= EA sub) 隔离
+
+## License
+
+MIT

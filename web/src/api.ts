@@ -17,6 +17,14 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
     headers: body === undefined ? undefined : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (res.status === 401) {
+    const json = await res.json().catch(() => ({}));
+    if (json.needAuth) {
+      const returnTo = encodeURIComponent(window.location.pathname + window.location.search);
+      window.location.href = `/auth/login?returnTo=${returnTo}`;
+      return new Promise(() => {});
+    }
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error ?? `请求失败（${res.status}）`);
   return data as T;
@@ -50,6 +58,7 @@ function qs(params: object): string {
 }
 
 export const api = {
+  me: () => request<{ sub: string; username: string; name: string; email: string; canLogout: boolean }>('GET', '/api/me'),
   board: () => request<Board>('GET', '/api/board'),
 
   createSection: (data: Partial<Section>) => request<Section>('POST', '/api/sections', data),

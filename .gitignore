@@ -7,3 +7,6 @@ data/
 
 # 个人初始数据，不进仓库
 seed/*.local.json
+deploy/.app.yaml
+deploy/secrets.*.env
+!deploy/secrets.example.env

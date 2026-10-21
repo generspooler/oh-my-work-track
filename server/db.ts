@@ -1,126 +1,175 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { BACKUP_KEEP, DATA_DIR } from './config.ts';
+import mysql from 'mysql2/promise';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { DB_URL } from './config.ts';
 
-const BACKUP_DIR = path.join(DATA_DIR, 'backup');
-fs.mkdirSync(BACKUP_DIR, { recursive: true });
+if (!DB_URL) throw new Error('DB_URL is required');
 
-export const DB_PATH = path.join(DATA_DIR, 'track.db');
-export const db = new DatabaseSync(DB_PATH);
+const url = new URL(DB_URL);
+export const pool = mysql.createPool({
+  host: url.hostname,
+  port: Number(url.port) || 3306,
+  user: url.username,
+  password: url.password,
+  database: url.pathname.slice(1),
+  connectionLimit: 10,
+  timezone: '+08:00',
+});
 
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
-
-  CREATE TABLE IF NOT EXISTS sections (
-    id          INTEGER PRIMARY KEY,
-    name        TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    sort        REAL NOT NULL DEFAULT 0,
-    created_at  TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS tracks (
-    id         INTEGER PRIMARY KEY,
-    section_id INTEGER NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
-    parent_id  INTEGER REFERENCES tracks(id) ON DELETE CASCADE,
-    title      TEXT NOT NULL,
-    status     TEXT NOT NULL DEFAULT 'active',
-    next_step  TEXT NOT NULL DEFAULT '',
-    people     TEXT NOT NULL DEFAULT '[]',
-    links      TEXT NOT NULL DEFAULT '[]',
-    pinned     INTEGER NOT NULL DEFAULT 0,
-    sort       REAL NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS tracks_section ON tracks(section_id);
-  CREATE INDEX IF NOT EXISTS tracks_parent ON tracks(parent_id);
-
-  CREATE TABLE IF NOT EXISTS todos (
-    id         INTEGER PRIMARY KEY,
-    content    TEXT NOT NULL,
-    done       INTEGER NOT NULL DEFAULT 0,
-    done_at    TEXT,
-    archived   INTEGER NOT NULL DEFAULT 0,
-    sort       REAL NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS logs (
-    id         INTEGER PRIMARY KEY,
-    time       TEXT NOT NULL,
-    type       TEXT NOT NULL DEFAULT 'progress',
-    content    TEXT NOT NULL DEFAULT '',
-    links      TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS logs_time ON logs(time DESC, id DESC);
-
-  CREATE TABLE IF NOT EXISTS log_tracks (
-    log_id   INTEGER NOT NULL REFERENCES logs(id) ON DELETE CASCADE,
-    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-    PRIMARY KEY (log_id, track_id)
-  );
-  CREATE INDEX IF NOT EXISTS log_tracks_track ON log_tracks(track_id);
-
-  CREATE TABLE IF NOT EXISTS reports (
-    month      TEXT PRIMARY KEY,
-    progress   TEXT NOT NULL DEFAULT '',
-    plan       TEXT NOT NULL DEFAULT '',
-    support    TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS settings (
-    key        TEXT PRIMARY KEY,
-    value      TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
-  );
-`);
+const txContext = new AsyncLocalStorage<mysql.PoolConnection>();
 
 export function now(): string {
   return new Date().toISOString();
 }
 
-export function transaction<T>(fn: () => T): T {
-  db.exec('BEGIN');
+export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
+  if (txContext.getStore()) return fn();
+  const conn = await pool.getConnection();
   try {
-    const result = fn();
-    db.exec('COMMIT');
+    await conn.beginTransaction();
+    const result = await txContext.run(conn, fn);
+    await conn.commit();
     return result;
   } catch (err) {
-    db.exec('ROLLBACK');
+    await conn.rollback();
     throw err;
+  } finally {
+    conn.release();
   }
 }
 
-function localDay(d = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+async function query<T>(sql: string, params: unknown[]): Promise<T> {
+  const conn = txContext.getStore() || pool;
+  const [rows] = await conn.execute(sql, params);
+  return rows as T;
 }
 
-let lastBackupDay = '';
+export async function all<T>(sql: string, ...params: unknown[]): Promise<T[]> {
+  return query<T[]>(sql, params);
+}
 
-/** 每天首次调用时把数据库复制一份到 data/backup，保留最近 BACKUP_KEEP 份 */
-export function maybeBackup(): void {
-  const day = localDay();
-  if (day === lastBackupDay) return;
-  lastBackupDay = day;
+export async function get<T>(sql: string, ...params: unknown[]): Promise<T | undefined> {
+  const rows = await query<T[]>(sql, params);
+  return rows[0];
+}
 
-  const file = path.join(BACKUP_DIR, `track-${day}.db`);
-  if (!fs.existsSync(file)) {
-    db.exec(`VACUUM INTO '${file.replaceAll("'", "''")}'`);
-  }
+export async function run(sql: string, ...params: unknown[]): Promise<{ insertId: number; affectedRows: number }> {
+  const conn = txContext.getStore() || pool;
+  const [result] = await conn.execute(sql, params);
+  const res = result as mysql.ResultSetHeader;
+  return { insertId: Number(res.insertId), affectedRows: res.affectedRows };
+}
 
-  const backups = fs
-    .readdirSync(BACKUP_DIR)
-    .filter((f) => /^track-\d{8}\.db$/.test(f))
-    .sort()
-    .reverse();
-  for (const old of backups.slice(BACKUP_KEEP)) {
-    fs.rmSync(path.join(BACKUP_DIR, old));
-  }
+export async function initSchema(): Promise<void> {
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS users (
+      sub         VARCHAR(255) PRIMARY KEY,
+      username    VARCHAR(100) NOT NULL,
+      name        VARCHAR(200) NOT NULL DEFAULT '',
+      email       VARCHAR(200) NOT NULL DEFAULT '',
+      created_at  VARCHAR(32) NOT NULL,
+      updated_at  VARCHAR(32) NOT NULL,
+      UNIQUE KEY users_username (username)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS sections (
+      id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+      user_id     VARCHAR(255) NOT NULL,
+      name        VARCHAR(200) NOT NULL,
+      description MEDIUMTEXT NOT NULL,
+      sort        DOUBLE NOT NULL DEFAULT 0,
+      created_at  VARCHAR(32) NOT NULL,
+      KEY sections_user (user_id, sort, id),
+      FOREIGN KEY (user_id) REFERENCES users(sub) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS tracks (
+      id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+      user_id    VARCHAR(255) NOT NULL,
+      section_id BIGINT NOT NULL,
+      parent_id  BIGINT,
+      title      VARCHAR(500) NOT NULL,
+      status     VARCHAR(20) NOT NULL DEFAULT 'active',
+      next_step  MEDIUMTEXT NOT NULL,
+      people     MEDIUMTEXT NOT NULL,
+      links      MEDIUMTEXT NOT NULL,
+      pinned     TINYINT NOT NULL DEFAULT 0,
+      sort       DOUBLE NOT NULL DEFAULT 0,
+      created_at VARCHAR(32) NOT NULL,
+      updated_at VARCHAR(32) NOT NULL,
+      KEY tracks_user_section (user_id, section_id, sort, id),
+      KEY tracks_parent (parent_id),
+      FOREIGN KEY (user_id) REFERENCES users(sub) ON DELETE CASCADE,
+      FOREIGN KEY (section_id) REFERENCES sections(id) ON DELETE CASCADE,
+      FOREIGN KEY (parent_id) REFERENCES tracks(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS todos (
+      id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+      user_id    VARCHAR(255) NOT NULL,
+      content    VARCHAR(2000) NOT NULL,
+      done       TINYINT NOT NULL DEFAULT 0,
+      done_at    VARCHAR(32),
+      archived   TINYINT NOT NULL DEFAULT 0,
+      sort       DOUBLE NOT NULL DEFAULT 0,
+      created_at VARCHAR(32) NOT NULL,
+      KEY todos_user (user_id, archived, done, sort, id),
+      FOREIGN KEY (user_id) REFERENCES users(sub) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS logs (
+      id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+      user_id    VARCHAR(255) NOT NULL,
+      time       VARCHAR(32) NOT NULL,
+      type       VARCHAR(20) NOT NULL DEFAULT 'progress',
+      content    MEDIUMTEXT NOT NULL,
+      links      MEDIUMTEXT NOT NULL,
+      created_at VARCHAR(32) NOT NULL,
+      updated_at VARCHAR(32) NOT NULL,
+      KEY logs_user_time (user_id, time DESC, id DESC),
+      FOREIGN KEY (user_id) REFERENCES users(sub) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS log_tracks (
+      log_id   BIGINT NOT NULL,
+      track_id BIGINT NOT NULL,
+      PRIMARY KEY (log_id, track_id),
+      KEY log_tracks_track (track_id),
+      FOREIGN KEY (log_id) REFERENCES logs(id) ON DELETE CASCADE,
+      FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS reports (
+      user_id    VARCHAR(255) NOT NULL,
+      month      VARCHAR(7) NOT NULL,
+      progress   MEDIUMTEXT NOT NULL,
+      plan       MEDIUMTEXT NOT NULL,
+      support    MEDIUMTEXT NOT NULL,
+      updated_at VARCHAR(32) NOT NULL,
+      PRIMARY KEY (user_id, month),
+      FOREIGN KEY (user_id) REFERENCES users(sub) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS settings (
+      user_id    VARCHAR(255) NOT NULL,
+      \`key\`     VARCHAR(100) NOT NULL,
+      value      MEDIUMTEXT NOT NULL,
+      updated_at VARCHAR(32) NOT NULL,
+      PRIMARY KEY (user_id, \`key\`),
+      FOREIGN KEY (user_id) REFERENCES users(sub) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
 }
