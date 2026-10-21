@@ -3,8 +3,8 @@
 
 用法：python3 deploy/render-app.py --env dev && appctl up -f deploy/.app.yaml --env dev --wait
 
-只合入本次要部署的环境的密钥；app.yaml 里其他环境的覆盖项原样保留，
-所以先 deploy dev 再 deploy prod 不会把 dev 的密钥冲掉。
+存在的 secrets.<env>.env 会全部合入，避免用 app.yaml 里为空的 envOverrides
+把另一个已经在跑的环境的密钥覆盖掉。
 """
 import argparse
 import os
@@ -34,11 +34,12 @@ def read_env_file(path: Path) -> dict[str, str]:
     return out
 
 
-def render(app: dict, env: str, secrets: dict[str, str]) -> dict:
+def render(app: dict, secrets: dict[str, dict[str, str]]) -> dict:
     comp = next(c for c in app["components"] if c["name"] == "web")
     overrides = comp.setdefault("envOverrides", {})
-    kept = [x for x in (overrides.get(env) or []) if x["name"] not in secrets]
-    overrides[env] = kept + [{"name": k, "value": v} for k, v in secrets.items()]
+    for env, kv in secrets.items():
+        kept = [x for x in (overrides.get(env) or []) if x["name"] not in kv]
+        overrides[env] = kept + [{"name": k, "value": v} for k, v in kv.items()]
     return app
 
 
@@ -49,20 +50,19 @@ def main() -> int:
     ap.add_argument("--out", default=str(HERE / ".app.yaml"))
     a = ap.parse_args()
 
-    secrets_file = HERE / f"secrets.{a.env}.env"
-    if not secrets_file.exists():
-        raise SystemExit(f"找不到 {secrets_file}（参照 deploy/secrets.example.env）")
+    if not (HERE / f"secrets.{a.env}.env").exists():
+        raise SystemExit(f"找不到 deploy/secrets.{a.env}.env（参照 deploy/secrets.example.env）")
 
+    secrets = {e: read_env_file(HERE / f"secrets.{e}.env") for e in ENVS if (HERE / f"secrets.{e}.env").exists()}
     app = yaml.safe_load(Path(a.app).read_text(encoding="utf-8"))
     app["environment"] = a.env
     out = Path(a.out)
     out.write_text(
-        yaml.safe_dump(render(app, a.env, read_env_file(secrets_file)),
-                       allow_unicode=True, sort_keys=False),
+        yaml.safe_dump(render(app, secrets), allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
     os.chmod(out, 0o600)
-    print(f"已写出 {out}（环境 {a.env}）", file=sys.stderr)
+    print(f"已写出 {out}（部署环境 {a.env}；合入密钥：{', '.join(secrets)}）", file=sys.stderr)
     return 0
 
 
