@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import * as client from 'openid-client';
 import { EA_AUTH_URL, EA_CLIENT_ID, EA_CLIENT_SECRET, EA_CLIENT_SLUG, PUBLIC_URL, SESSION_SECRET } from './config.ts';
-import { get, now, run } from './db.ts';
+import { get, isSqlite, now, run } from './db.ts';
 import { HttpError } from './repo.ts';
 
 const AUTH_ENABLED = Boolean(EA_CLIENT_ID);
@@ -41,9 +41,11 @@ async function upsertUser(claims: client.IDToken): Promise<User> {
   const name = String(claims.name || username);
   const email = String(claims.email || '');
   const t = now();
+  const onConflict = isSqlite
+    ? `ON CONFLICT(sub) DO UPDATE SET username = excluded.username, name = excluded.name, email = excluded.email, updated_at = excluded.updated_at`
+    : `ON DUPLICATE KEY UPDATE username = VALUES(username), name = VALUES(name), email = VALUES(email), updated_at = VALUES(updated_at)`;
   await run(
-    `INSERT INTO users (sub, username, name, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE username = VALUES(username), name = VALUES(name), email = VALUES(email), updated_at = VALUES(updated_at)`,
+    `INSERT INTO users (sub, username, name, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ${onConflict}`,
     sub, username, name, email, t, t,
   );
   return { sub, username, name, email };

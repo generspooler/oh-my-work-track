@@ -23,17 +23,33 @@
 # 依赖
 npm install
 
-# 本地开发（需要 DB_URL、EA_CLIENT_ID 等环境变量）
+# 本地开发（默认使用 SQLite，无需安装数据库）
 npm run dev
 
 # 构建
 npm run build
 
-# 生产运行
+# 生产模式本地运行
 npm start
 ```
 
-环境变量见 `deploy/secrets.example.env`。
+本地数据库是 `data/personal-track.db`（SQLite，首次启动自动建表）。环境变量写在根目录 `.env`（已 gitignore），模板见 `.env.example`。
+
+从旧版单用户库 `data/track.db` 导入数据：
+
+```bash
+npm run migrate:local -- --dry-run   # 先预检
+npm run migrate:local                # 实际导入，重复导入需加 --replace
+```
+
+两种数据库：
+
+| 场景 | 驱动 | 触发条件 |
+| --- | --- | --- |
+| 本地 | SQLite（`node:sqlite` 内置） | 不设置 `DB_URL` |
+| 云端 | MySQL | 设置 `DB_URL` |
+
+方言差异（`GREATEST`/`MAX`、`JSON_CONTAINS`/`json_each`、`ON DUPLICATE KEY`/`ON CONFLICT`）都收敛在 `server/db.ts`，业务代码不用区分。
 
 ## 部署
 

@@ -24,7 +24,7 @@ components:
     branch: main
     dockerfilePath: Dockerfile
     buildContext: .
-    containerPort: 4321
+    containerPort: 5009
     routePaths: ["/"]
 ```
 
@@ -94,8 +94,8 @@ components:
     env:
       - name: NODE_ENV
         value: production
-      - name: TRACK_PORT
-        value: "4321"
+      - name: PORT
+        value: "5009"
       # EA 认证配置
       - name: EA_AUTH_URL
         value: https://auth.ea.modelbest.co

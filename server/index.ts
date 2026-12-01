@@ -4,7 +4,7 @@ import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
 import { authMiddleware, setupAuth, type User } from './auth.ts';
 import { DIST_DIR, EA_CLIENT_ID, HOST, PORT, SESSION_SECRET } from './config.ts';
-import { initSchema, pool } from './db.ts';
+import { closeDb, initSchema } from './db.ts';
 import * as repo from './repo.ts';
 import * as report from './report.ts';
 
@@ -170,6 +170,6 @@ app.log.info(`Server running at http://${HOST}:${PORT}`);
 
 process.on('SIGTERM', async () => {
   await app.close();
-  await pool.end();
+  await closeDb();
   process.exit(0);
 });

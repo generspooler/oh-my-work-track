@@ -8,11 +8,12 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "concurrently -k -n api,web -c blue,magenta \"node --disable-warning=ExperimentalWarning --watch server/index.ts\" \"vite\"",
+    "dev": "concurrently -k -n api,web -c blue,magenta \"node --disable-warning=ExperimentalWarning --env-file-if-exists=.env --watch server/index.ts\" \"vite\"",
     "build": "vite build",
-    "start": "vite build && node --disable-warning=ExperimentalWarning server/index.ts",
-    "serve": "node --disable-warning=ExperimentalWarning server/index.ts",
-    "typecheck": "tsc --noEmit"
+    "start": "vite build && node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/index.ts",
+    "serve": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/index.ts",
+    "typecheck": "tsc --noEmit",
+    "migrate:local": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/migrate-sqlite-local.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^10.0.1",

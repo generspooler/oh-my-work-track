@@ -1,6 +1,6 @@
 import type { Board, Link, Log, LogPage, LogType, Section, Todo, Track, TrackStatus } from '../shared/types.ts';
 import { LOG_TYPES, TRACK_STATUSES } from '../shared/types.ts';
-import { all, get, now, run, transaction } from './db.ts';
+import { all, get, isSqlite, now, run, sql, transaction } from './db.ts';
 
 export class HttpError extends Error {
   statusCode: number;
@@ -138,9 +138,9 @@ function toLog(r: Row): Log {
 // 看板
 const TRACK_SELECT = `
   SELECT t.*,
-    GREATEST(t.updated_at, COALESCE(
+    ${sql.greatest('t.updated_at', `COALESCE(
       (SELECT MAX(l.time) FROM logs l JOIN log_tracks lt ON lt.log_id = l.id WHERE lt.track_id = t.id), ''
-    )) AS last_activity,
+    )`)} AS last_activity,
     (SELECT COUNT(*) FROM log_tracks lt WHERE lt.track_id = t.id) AS log_count
   FROM tracks t`;
 
@@ -161,8 +161,11 @@ async function getSetting(uid: string, key: string): Promise<string> {
 
 export async function setSetting(uid: string, key: string, value: string): Promise<void> {
   const t = now();
+  const onConflict = isSqlite
+    ? 'ON CONFLICT(user_id, `key`) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    : 'ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)';
   await run(
-    'INSERT INTO settings (user_id, `key`, value, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)',
+    `INSERT INTO settings (user_id, \`key\`, value, updated_at) VALUES (?, ?, ?, ?) ${onConflict}`,
     uid, key, value, t,
   );
 }
@@ -387,7 +390,7 @@ export async function listLogs(uid: string, query: Record<string, unknown>): Pro
   if (query.person) {
     where.push(
       `EXISTS (SELECT 1 FROM log_tracks lt JOIN tracks t ON t.id = lt.track_id
-               WHERE lt.log_id = l.id AND t.user_id = ? AND JSON_CONTAINS(t.people, JSON_QUOTE(?)))`,
+               WHERE lt.log_id = l.id AND t.user_id = ? AND ${sql.jsonArrayContains('t.people')})`,
     );
     params.push(uid, String(query.person));
   }
@@ -413,7 +416,7 @@ export async function listLogs(uid: string, query: Record<string, unknown>): Pro
 async function setLogTracks(uid: string, logId: number, trackIds: number[]): Promise<void> {
   await run('DELETE FROM log_tracks WHERE log_id = ?', logId);
   for (const tid of trackIds) {
-    await run('INSERT IGNORE INTO log_tracks (log_id, track_id) SELECT ?, id FROM tracks WHERE id = ? AND user_id = ?', logId, tid, uid);
+    await run(`${sql.insertIgnore()} INTO log_tracks (log_id, track_id) SELECT ?, id FROM tracks WHERE id = ? AND user_id = ?`, logId, tid, uid);
   }
 }
 

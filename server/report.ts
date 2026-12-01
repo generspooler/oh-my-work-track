@@ -1,6 +1,6 @@
 import type { LogType, ReportContent, ReportResponse, TrackStatus } from '../shared/types.ts';
 import { LOG_TYPE_LABEL } from '../shared/types.ts';
-import { all, get, now, run } from './db.ts';
+import { all, get, isSqlite, now, run } from './db.ts';
 import { HttpError } from './repo.ts';
 
 const ITEM_MAX = 80;
@@ -211,9 +211,11 @@ export async function saveReport(uid: string, month: string, body: unknown): Pro
     return v;
   };
   const t = now();
+  const onConflict = isSqlite
+    ? 'ON CONFLICT(user_id, month) DO UPDATE SET progress = excluded.progress, plan = excluded.plan, support = excluded.support, updated_at = excluded.updated_at'
+    : 'ON DUPLICATE KEY UPDATE progress = VALUES(progress), plan = VALUES(plan), support = VALUES(support), updated_at = VALUES(updated_at)';
   await run(
-    `INSERT INTO reports (user_id, month, progress, plan, support, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE progress = VALUES(progress), plan = VALUES(plan), support = VALUES(support), updated_at = VALUES(updated_at)`,
+    `INSERT INTO reports (user_id, month, progress, plan, support, updated_at) VALUES (?, ?, ?, ?, ?, ?) ${onConflict}`,
     uid, month, field('progress'), field('plan'), field('support'), t,
   );
   return getReport(uid, month);
